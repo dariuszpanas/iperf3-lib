@@ -60,7 +60,7 @@ jobs:
 
       - name: Install uv and Python
         id: setup-uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
           enable-cache: true
@@ -117,7 +117,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check pull request title and commits
-        uses: dariuszpanas/yaga@2648f832d4e61cf7f7fc721156fff02e54e01cc3 # v0.5.0
+        uses: dariuszpanas/yaga@51f81c2eecc9c318d35cf159142bad76fff5f51c # v0.6.0
         with:
           check: commit
 
