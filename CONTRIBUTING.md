@@ -96,11 +96,12 @@ Run `make format` only when you intend to modify source formatting.
 
 ## YAGA checks and policies
 
-`make install` includes the published `yaga-cli` 0.5.x package in the development
-environment. No YAGA source checkout or global YAGA installation is needed.
-The project's policy lives in `[tool.yaga]` in `pyproject.toml` and `.yaga/`.
-Each policy declares a `required-version` floor of `>=0.5.0`, including policies
-used directly without the repository plan. The CLI dependency and the root
+`make install` includes the published Rust-based `yaga-cli` (`>=0.7.0`) package
+in the development environment. No YAGA source checkout or global YAGA
+installation is needed. The project's policy lives in `[tool.yaga]` in
+`pyproject.toml` and `.yaga/`. Each policy declares a `required-version` floor
+of `>=0.7.0`, including policies used directly without the repository plan. The
+CLI dependency and the root
 `dariuszpanas/yaga` Action are updated separately by Dependabot's uv and GitHub
 Actions jobs. The Action uses `check: commit`; the former
 `actions/commit-check` entrypoint was retired in YAGA 0.5.0. When upgrading YAGA,

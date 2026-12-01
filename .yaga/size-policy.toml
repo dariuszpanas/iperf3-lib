@@ -1,5 +1,5 @@
 size-policy-version = 1
-required-version = ">=0.5.0"
+required-version = ">=0.7.0"
 default-max-blob-bytes = 131072
 max-total-blob-bytes = 8388608
 
