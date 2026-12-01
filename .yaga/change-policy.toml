@@ -1,5 +1,5 @@
 change-policy-version = 1
-required-version = ">=0.5.0"
+required-version = ">=0.7.0"
 
 [[rules]]
 name = "python-source-needs-tests"
