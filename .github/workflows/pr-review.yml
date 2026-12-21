@@ -116,7 +116,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Triage admission and publish review surfaces
-        uses: dariuszpanas/yaga@6b937a5e8bb931c3e4eb03529c5f5f8bb71b2f43 # v0.7.1
+        uses: dariuszpanas/yaga@213c7dcc9a81cc6e5a702f2a0614ad81be661687 # v0.7.2
         with:
           check: pr-triage
           policy: .yaga/triage-policy.toml
@@ -125,7 +125,7 @@ jobs:
           publish-comment: "true"
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Evaluate and submit pull-request review
-        uses: dariuszpanas/yaga@6b937a5e8bb931c3e4eb03529c5f5f8bb71b2f43 # v0.7.1
+        uses: dariuszpanas/yaga@213c7dcc9a81cc6e5a702f2a0614ad81be661687 # v0.7.2
         with:
           check: pr-review
           policy: .yaga/agent-review-policy.toml
