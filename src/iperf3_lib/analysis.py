@@ -1075,12 +1075,19 @@ def stream_balance(
             analysis = interval_stability(
                 result,
                 selection=Selection(direction, observation, "stream", identity),
-                policy=replace(policy, minimum_intervals=1),
+                policy=policy,
+                quantiles=(),
+            )
+            # Stability retains descriptive rates even for histories below the minimum.
+            rate = (
+                None
+                if analysis.quality == "insufficient_data"
+                else analysis.interval_bytes_throughput_bps
             )
             rates.append(
                 StreamRate(
                     identity,
-                    analysis.interval_bytes_throughput_bps,
+                    rate,
                     analysis.coverage.measured_seconds,
                     analysis.evidence,
                 )
@@ -1100,7 +1107,7 @@ def stream_balance(
             _diagnostic(
                 "stream.incomplete_coverage",
                 "Stream coverage is incomplete or its expected count is unknown.",
-                "/streams",
+                "/intervals" if source == "intervals" else "/streams",
                 "/execution/configuration/effective/parallel",
             )
         )

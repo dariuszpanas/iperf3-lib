@@ -476,6 +476,80 @@ def test_stream_interval_source_handles_udp_unattributed_end_data_explicitly():
     assert analysis.min_over_max_rate == 1
 
 
+@pytest.mark.parametrize("policy", [IntervalPolicy(), IntervalPolicy(minimum_intervals=10)])
+def test_stream_balance_excludes_insufficient_histories_and_keeps_evidence(policy):
+    """One equal interval per stream does not establish balance below the minimum."""
+    result = _result()
+    result.intervals = [
+        replace(result.intervals[0], scope="stream", stream_id=stream.stream_id)
+        for stream in result.streams
+    ]
+    analysis = stream_balance(
+        result,
+        direction="client_to_server",
+        observation="receiver",
+        source="intervals",
+        policy=policy,
+    )
+    assert analysis.quality == "insufficient_data"
+    assert analysis.expected_streams == 2
+    assert analysis.valid_streams == 0
+    assert analysis.stream_coverage_fraction == 0
+    assert (
+        analysis.min_over_max_rate
+        is analysis.population_rate_cv
+        is analysis.jain_fairness_index
+        is None
+    )
+    assert [rate.throughput_bps for rate in analysis.per_stream] == [None, None]
+    assert [rate.measured_seconds for rate in analysis.per_stream] == [1, 1]
+    assert [rate.evidence[0].path for rate in analysis.per_stream] == [
+        "/intervals/0",
+        "/intervals/1",
+    ]
+    assert [item.code for item in analysis.diagnostics].count("stability.too_few_intervals") == 2
+    incomplete = next(
+        item for item in analysis.diagnostics if item.code == "stream.incomplete_coverage"
+    )
+    assert incomplete.evidence[0].path == "/intervals"
+
+    summary = stream_balance(
+        result, direction="client_to_server", observation="receiver", policy=policy
+    )
+    assert summary.quality == "complete"
+    assert summary.valid_streams == 2
+
+
+def test_stream_balance_applies_minimum_to_each_stream_after_omissions():
+    """One stream meets the default exactly, and the other needs an explicit minimum of one."""
+    result = _result()
+    result.intervals = [
+        replace(interval, scope="stream", stream_id=stream.stream_id)
+        for stream in result.streams
+        for interval in result.intervals
+    ]
+    result.intervals[-1].omitted = True
+    selection = {"direction": "client_to_server", "observation": "receiver", "source": "intervals"}
+    mixed = stream_balance(result, **selection)
+    assert mixed.quality == "partial"
+    assert mixed.valid_streams == 1
+    assert mixed.stream_coverage_fraction == 0.5
+    assert [rate.throughput_bps for rate in mixed.per_stream] == [3_500_000, None]
+    assert [rate.measured_seconds for rate in mixed.per_stream] == [4, 1]
+    assert {item.code for item in mixed.diagnostics} == {
+        "interval.omitted",
+        "stability.too_few_intervals",
+        "stream.incomplete_coverage",
+    }
+
+    allowed = stream_balance(result, **selection, policy=IntervalPolicy(minimum_intervals=1))
+    assert allowed.quality == "complete"
+    assert allowed.valid_streams == 2
+    assert allowed.stream_coverage_fraction == 1
+    assert allowed.min_over_max_rate == 3_500_000 / 8_000_000
+    assert [item.code for item in allowed.diagnostics] == ["interval.omitted"]
+
+
 def test_duplicate_unknown_and_excess_stream_identities():
     """Run-local socket identities cannot be invented or counted twice."""
     result = _result()
