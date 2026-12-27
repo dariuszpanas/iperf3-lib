@@ -108,9 +108,12 @@ relative balance statistics unavailable. Socket IDs only identify streams within
 one native run.
 
 For mixed UDP terminal summaries whose endpoint attribution is unavailable,
-`source="intervals"` explicitly selects attributable per-stream intervals. It
-does not relabel the mixed end observations. The supplied interval policy also
-applies to this source.
+`source="intervals"` selects attributable per-stream intervals. By default each
+stream needs at least two included intervals. Pass
+`policy=IntervalPolicy(minimum_intervals=1)` to allow a single interval per
+stream. Streams below the minimum retain their measured time, evidence and
+diagnostics but contribute no rate to coverage or balance statistics. This
+minimum does not apply to `source="summaries"`.
 
 Scaling groups valid trials by verified parallel stream count and uses the median
 measured flow throughput in each group. It chooses the smallest **tested** count
