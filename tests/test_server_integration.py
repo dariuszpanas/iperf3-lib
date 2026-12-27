@@ -98,11 +98,17 @@ SCENARIO = textwrap.dedent(
         for reverse in case.get("reverse", [False]):
             client_options = dict(server=host, port=port, duration=1, rate=500_000, reverse=reverse)
             client_options.update(case.get("client", {}))
-            result = Client(ClientConfig(**client_options), password=case.get("password")).run(timeout=10)
+            client_events = []
+            result = Client(ClientConfig(**client_options), password=case.get("password")).run(
+                timeout=10, on_event=client_events.append if client_options.get("json_stream") else None,
+            )
             if case.get("expect_failure"):
                 assert not result.ok, "server policy unexpectedly accepted the client"
             else:
                 assert result.ok, result.error
+                if client_options.get("get_server_output") and client_options.get("json_stream"):
+                    outputs = [event.data for event in client_events if event.kind == "server_output_json"]
+                    assert outputs == [result.raw["server_output_json"]]
             clients.append(result)
             if mode == "loop" and len(clients) < len(case["reverse"]):
                 deadline = time.monotonic() + 4
@@ -148,6 +154,15 @@ SCENARIO = textwrap.dedent(
         assert result.raw["start"]["test_start"]["reverse"] == (client.execution.method == "reverse")
         assert result.raw["start"]["test_start"]["target_bitrate"] == case.get("client", {}).get("rate", 500_000)
         assert result.flows
+        if case.get("client", {}).get("get_server_output"):
+            assert client.execution.status == "completed"
+            assert client.raw["end"]["sum_sent"]["bytes"] > 0
+            assert result.raw["end"]["sum_received"]["bytes"] > 0
+            remote = client.raw["server_output_json"]["start"]
+            assert remote["cookie"] == result.raw["start"]["cookie"]
+            assert remote["target_bitrate"] == result.raw["start"]["test_start"]["target_bitrate"]
+            assert client.extensions["iperf3_lib.event_capture"]["malformed"] == 0
+            assert loads_artifact(dumps_artifact(artifact_from_result(client))).result == client
         assert all(item["local_host"] == host for item in result.raw["start"]["connected"])
         evidence = result.extensions["iperf3_lib.native_configuration"]
         assert evidence["bind_address"]["value"] == host
@@ -199,6 +214,14 @@ def test_server_native_scenario_script_compiles():
 def test_server_binds_requested_address_and_returns_real_result(host):
     """Verify listener reachability and returned native local-address evidence."""
     assert _run_case({"host": host})["runs"] == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("stream", [False, True], ids=["document", "stream"])
+def test_client_preserves_python_server_json_with_nonzero_rate(stream):
+    """Verify the measured transfer and the embedded server start in both capture modes."""
+    receipt = _run_case({"client": {"get_server_output": True, "json_stream": stream}})
+    assert receipt["runs"] == 1
 
 
 @pytest.mark.integration
