@@ -1,4 +1,4 @@
-"""Strict sweep-v1 reports embedding the shared trial and compatibility codecs."""
+"""Strict sweep reports embedding the shared trial and compatibility codecs."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from .reports import (
 )
 from .result import JSONValue
 from .sweeps import (
+    PreparedSweep,
     SweepAxis,
     SweepComparison,
     SweepResult,
@@ -37,6 +38,7 @@ from .sweeps import (
 )
 
 SWEEP_ALGORITHM: Literal["receiver-cell-median-v1"] = "receiver-cell-median-v1"
+BUFFER_SWEEP_ALGORITHM: Literal["receiver-cell-buffer-v2"] = "receiver-cell-buffer-v2"
 
 
 @dataclass(frozen=True)
@@ -47,7 +49,9 @@ class SweepReport:
     producer: ArtifactProducer
     kind: Literal["iperf3-lib.sweep"] = "iperf3-lib.sweep"
     schema_version: int = 1
-    algorithm_revision: Literal["receiver-cell-median-v1"] = SWEEP_ALGORITHM
+    algorithm_revision: Literal["receiver-cell-median-v1", "receiver-cell-buffer-v2"] = (
+        SWEEP_ALGORITHM
+    )
     extensions: dict[str, JSONValue] = field(default_factory=dict)
 
 
@@ -283,8 +287,12 @@ def _read_comparisons(data, prepared, execution, cells, policy):
     return tuple(comparisons)
 
 
+def _uses_buffer_axis(prepared) -> bool:
+    return any(axis.name == "socket_buffer_bytes" for axis in prepared.axes)
+
+
 def sweep_report_from_dict(mapping: dict[str, Any]) -> SweepReport:
-    """Read strict sweep-v1 evidence without current analysis, RNG replay or native execution."""
+    """Read versioned sweep evidence without current analysis, RNG replay or native execution."""
     try:
         _strict_json(mapping)
     except RecursionError:
@@ -297,7 +305,10 @@ def sweep_report_from_dict(mapping: dict[str, Any]) -> SweepReport:
     )
     if type(data["schema_version"]) is not int:
         _fail("/schema_version", "expected an integer schema version")
-    if data["schema_version"] != 1 or data["algorithm_revision"] != SWEEP_ALGORITHM:
+    if (data["schema_version"], data["algorithm_revision"]) not in (
+        (1, SWEEP_ALGORITHM),
+        (2, BUFFER_SWEEP_ALGORITHM),
+    ):
         raise UnsupportedReportVersionError(
             "/schema_version", "unsupported sweep schema or algorithm; upgrade the reader"
         )
@@ -328,6 +339,8 @@ def sweep_report_from_dict(mapping: dict[str, Any]) -> SweepReport:
     )
     execution = plan_result_from_dict(result["execution"])
     prepared = _prepared_from_dict(result["prepared"], execution.plan)
+    if _uses_buffer_axis(prepared) != (data["schema_version"] == 2):
+        _fail("/schema_version", "only sweeps with a socket_buffer_bytes axis use version 2")
     try:
         minimum = _count(result["minimum_valid_trials"], "minimum_valid_trials", 1)
         cells = _cell_summaries_v1(prepared, execution, minimum)
@@ -336,13 +349,16 @@ def sweep_report_from_dict(mapping: dict[str, Any]) -> SweepReport:
     if not _exact_equal([asdict(cell) for cell in cells], result["cells"]):
         _fail(
             "/result/cells",
-            "stored summary counts, samples, exclusions, evidence or medians disagree with frozen v1 arithmetic",
+            "stored summary counts, samples, exclusions, evidence or medians disagree "
+            f"with frozen v{data['schema_version']} arithmetic",
         )
     policy = _policy_from_dict(result["comparison_policy"])
     comparisons = _read_comparisons(result["comparisons"], prepared, execution, cells, policy)
     return SweepReport(
         SweepResult(prepared, execution, minimum, cells, policy, comparisons),
         producer,
+        schema_version=data["schema_version"],
+        algorithm_revision=data["algorithm_revision"],
         extensions=extensions,
     )
 
@@ -393,15 +409,25 @@ def sweep_report_to_dict(report: SweepReport) -> dict[str, Any]:
 
 def report_from_sweep(result: SweepResult) -> SweepReport:
     """Snapshot a sweep with this writer's producer identity, without native work."""
+    if not isinstance(result, SweepResult):
+        _fail("", "expected a SweepResult")
+    if not isinstance(result.prepared, PreparedSweep):
+        raise ValueError("prepared must be a PreparedSweep")
+    buffers = _uses_buffer_axis(result.prepared)
     return sweep_report_from_dict(
         sweep_report_to_dict(
-            SweepReport(result, ArtifactProducer("iperf3-lib", version("iperf3-lib")))
+            SweepReport(
+                result,
+                ArtifactProducer("iperf3-lib", version("iperf3-lib")),
+                schema_version=2 if buffers else 1,
+                algorithm_revision=BUFFER_SWEEP_ALGORITHM if buffers else SWEEP_ALGORITHM,
+            )
         )
     )
 
 
 def dumps_sweep_report(report: SweepReport, *, indent: int | None = None) -> str:
-    """Write deterministic strict JSON for a validated sweep-v1 report."""
+    """Write deterministic strict JSON for a validated sweep report."""
     return json.dumps(sweep_report_to_dict(report), indent=indent, sort_keys=True, allow_nan=False)
 
 
@@ -431,6 +457,7 @@ def loads_sweep_report(text: str | bytes) -> SweepReport:
 
 
 __all__ = [
+    "BUFFER_SWEEP_ALGORITHM",
     "SWEEP_ALGORITHM",
     "SweepReport",
     "dumps_sweep_report",

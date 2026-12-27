@@ -1,7 +1,7 @@
 # Bounded parameter sweeps
 
-These APIs are available in 0.3.0. See [installation](../getting-started.md)
-for package setup.
+Core sweeps are available in 0.3.0. The TCP buffer axis and recommendations
+are unreleased. See [installation](../getting-started.md) for package setup.
 
 A sweep runs a finite Cartesian product through the [sequential trial runner](trials.md).
 It records every cell, warm-up, measured run, failure and unstarted trial. Cell
@@ -40,7 +40,8 @@ request another 3.5 seconds. The estimate rounds total payload bytes upward.
 
 Every axis needs a nonempty tuple of distinct values. The supported names are
 `server`, `port`, `protocol`, `duration`, `parallel`, `omit`, `blksize`, `rate`,
-`tos`, and `method`. Method values are `forward`, `reverse`, or `bidirectional`.
+`tos`, `method` and `socket_buffer_bytes` (TCP only, explicit positive byte counts).
+Method values are `forward`, `reverse`, or `bidirectional`.
 Protocol values are `tcp`, `udp`, or `sctp`; actual platform support still applies.
 A `rate` axis cannot be combined with a base `RateIntent`.
 
@@ -141,6 +142,73 @@ when all requested values match. A cell can have valid measurements and
 qualified axes while its cross-cell comparison is incompatible because a fixed
 advanced setting lacks returned-value or getter evidence.
 
+## Choose tested TCP settings
+
+To find a small configuration that can sustain a particular load, hold the
+aggregate offered rate constant as stream count changes. The following example
+admits four cells, two one-second measurements per cell and 1,000,000 bytes
+of target payload in total. Start a test server on the loopback interface first.
+
+```python
+from iperf3_lib.analysis import ComparisonPolicy
+from iperf3_lib.config import ClientConfig
+from iperf3_lib.intent import RateIntent
+from iperf3_lib.sweeps import SweepAxis, prepare_sweep, run_sweep
+from iperf3_lib.tcp_tuning import recommend_tcp_settings
+from iperf3_lib.trials import PlanBudget, TrialPolicy
+
+plan = prepare_sweep(
+    ClientConfig("127.0.0.1", duration=1, blksize=4096),
+    axes=(SweepAxis("parallel", (1, 2)), SweepAxis("socket_buffer_bytes", (8192, 16384))),
+    rate_intent=RateIntent(aggregate_bps_per_direction=1_000_000),
+    policy=TrialPolicy(repetitions=2, max_trials=8),
+    budget=PlanBudget(max_active_seconds=8, max_payload_bytes=1_000_000),
+    order="randomized",
+    seed=31,
+)
+measurements = run_sweep(plan, minimum_valid_trials=2)
+policy = ComparisonPolicy("tcp-tuning", ("client", "server"))
+choice = recommend_tcp_settings(
+    measurements, comparison=policy, best_fraction=0.95, preference="fewest_streams"
+)
+print(choice.quality, choice.reasons, choice.recommended_cell_id)
+print(choice.best_median_bps, choice.qualifying_cell_ids)
+for cell in choice.cells:
+    print(cell.cell_id, cell.parallel, cell.socket_buffer_bytes, cell.median_throughput_bps)
+    print(cell.exclusions)
+    for sample in cell.samples:
+        print(sample.trial_id, sample.throughput_bps, sample.eligible, sample.reasons)
+        print(sample.verified_parallel, sample.verified_socket_buffer_bytes)
+        print(sample.send_buffer_bytes, sample.receive_buffer_bytes)
+        print(sample.local_cpu_percent, sample.remote_cpu_percent, sample.retransmits)
+```
+
+The offline selector accepts the buffer axis alone or with `parallel`. It
+requires randomized order, finite active-time and payload budgets, and at
+least two comparable cells. Each must meet `minimum_valid_trials` with a
+floor of two eligible measurements. Use longer trials and more repetitions
+before drawing conclusions on a variable network. For reverse traffic select
+`direction="server_to_client"`. Analyze bidirectional traffic one way at a time.
+
+The example keeps cells reaching at least 95% of the best eligible receiver
+median. Choose `best_fraction` in `(0, 1]`. The default preference ranks by
+fewest streams then smallest requested buffer. `"smallest_buffer"` reverses
+that priority. A zero reference, an incomplete design or incompatible
+evidence leaves the recommendation empty. Partial results can recommend
+among qualified cells while retaining excluded samples and failed cells.
+The choice applies only to the tested load and settings. It makes no host
+changes and cannot establish maximum link capacity.
+
+Each eligible sample has matching stream and socket buffer getters and
+client JSON. The operating system can report larger local send and receive
+buffers than requested. These readbacks describe the socket reported in
+the client's `start` block. They do not establish memory use across streams
+or the remote host's buffer sizes. A readback below the request or a
+missing receipt disqualifies the sample. Some limits cause native failure
+before a readback exists. Inspect `measurements.execution.trials` for the
+original errors, unsupported features and unstarted runs. CPU and sender
+retransmits are supporting observations and can be `None`.
+
 ## Save and validate a sweep report
 
 ```python
@@ -154,13 +222,19 @@ Path("sweep.json").write_text(dumps_sweep_report(report, indent=2), encoding="ut
 restored = loads_sweep_report(Path("sweep.json").read_text(encoding="utf-8"))
 ```
 
-The `iperf3-lib.sweep` envelope has schema version 1 and algorithm revision
-`receiver-cell-median-v1`. It embeds the shared plan-result and compatibility
+The `iperf3-lib.sweep` envelope uses schema version 1 and algorithm
+`receiver-cell-median-v1` for ordinary sweeps, including fixed socket buffer
+settings. Only the new buffer axis uses version 2 and `receiver-cell-buffer-v2`.
+For a tuning experiment, save `report_from_sweep(measurements)` and pass the
+restored `.result` to `recommend_tcp_settings` with the same policy, direction,
+fraction and preference. Keep those choices alongside the archive.
+
+Each version embeds the shared plan-result and compatibility
 payloads, including every constituent versioned result artifact. It preserves
 producer identity, namespaced extensions, recorded order, allocations, setting
 checks, exclusions and medians.
 
-Import validates frozen v1 selection and arithmetic against retained artifacts.
+Import validates the recorded version's selection and arithmetic against retained artifacts.
 It rejects unknown keys, duplicate JSON keys, nonfinite numbers, changed samples,
 missing eligible zero samples, contradictory qualifications and unsupported
 versions. It neither runs native code nor invokes current analysis or parsing.

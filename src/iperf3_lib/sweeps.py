@@ -39,6 +39,7 @@ _AXES = frozenset(
         "protocol",
         "duration",
         "parallel",
+        "socket_buffer_bytes",
         "omit",
         "blksize",
         "rate",
@@ -60,6 +61,8 @@ def _count(value, name, minimum=0):
 
 
 def _axis_value(name, value):
+    if name == "socket_buffer_bytes":
+        return _count(value, "socket_buffer_bytes axis value", 1)
     if name == "method":
         if type(value) is not str or value not in _METHODS:
             raise ValueError("method values must be forward, reverse or bidirectional")
@@ -246,6 +249,8 @@ def _prepare_v1(
         if method is not None:
             changes.update(reverse=method == "reverse", bidirectional=method == "bidirectional")
         config = replace(base, **changes)
+        if "socket_buffer_bytes" in parameters and Protocol(config.protocol) != Protocol.TCP:
+            raise ValueError("the socket_buffer_bytes axis requires TCP")
         resolved = replace(config, rate=resolve_rate(config, intent).native_per_stream_bps)
         cell_id = f"cell-{index:04d}"
         trial_ids = tuple(
@@ -350,6 +355,66 @@ def _median(values):
     )
 
 
+def _buffer_checks(result: Result, cell: SweepCell) -> tuple[SettingCheck, ...]:
+    """Check client receipts separately from the two kernel readbacks (sweep v2)."""
+    requested = cell.config.socket_buffer_bytes
+    assert requested is not None
+    start = result.raw.get("start")
+    start = start if isinstance(start, dict) else {}
+    test = start.get("test_start")
+    receipts = result.extensions.get("iperf3_lib.native_configuration")
+
+    def getter(name, symbol):
+        item = receipts.get(name) if isinstance(receipts, dict) else None
+        if isinstance(item, dict) and item.get("getter") == symbol:
+            return item.get("value")
+        return None
+
+    def check(name, expected, value, path, *, minimum=False):
+        if type(value) is not int or not 0 <= value <= 2**31 - 1:
+            return SettingCheck(name, expected, None, "unknown", ())
+        matches = value >= expected if minimum else value == expected
+        return SettingCheck(name, expected, value, "matched" if matches else "mismatch", (path,))
+
+    # The configured buffer getter is distinct from the local OS socket values.
+    # Kernels can return larger values than requested, including twice the size.
+    return (
+        check(
+            "native_parallel",
+            cell.config.parallel,
+            test.get("num_streams") if isinstance(test, dict) else None,
+            "/raw/start/test_start/num_streams",
+        ),
+        check(
+            "parallel_getter",
+            cell.config.parallel,
+            getter("parallel", "iperf_get_test_num_streams"),
+            "/extensions/iperf3_lib.native_configuration/parallel/value",
+        ),
+        check(
+            "socket_buffer_getter",
+            requested,
+            getter("socket_buffer_bytes", "iperf_get_test_socket_bufsize"),
+            "/extensions/iperf3_lib.native_configuration/socket_buffer_bytes/value",
+        ),
+        check("sock_bufsize", requested, start.get("sock_bufsize"), "/raw/start/sock_bufsize"),
+        check(
+            "sndbuf_actual",
+            requested,
+            start.get("sndbuf_actual"),
+            "/raw/start/sndbuf_actual",
+            minimum=True,
+        ),
+        check(
+            "rcvbuf_actual",
+            requested,
+            start.get("rcvbuf_actual"),
+            "/raw/start/rcvbuf_actual",
+            minimum=True,
+        ),
+    )
+
+
 def _setting_checks(result, cell, intent):
     expected = {}
     for name in cell.parameters:
@@ -362,6 +427,8 @@ def _setting_checks(result, cell, intent):
         expected["rate"] = cell.resolved_config.rate
         if intent.aggregate_bps_per_direction is not None:
             expected["parallel"] = cell.resolved_config.parallel
+    if "socket_buffer_bytes" in cell.parameters:
+        expected["parallel"] = cell.resolved_config.parallel
     checks = []
     effective = result.execution.configuration.effective if result.execution else {}
     for name, wanted in sorted(expected.items()):
@@ -392,15 +459,39 @@ def _setting_checks(result, cell, intent):
                 tuple(setting.evidence_paths) if setting is not None else (),
             )
         )
+    if "socket_buffer_bytes" in cell.parameters:
+        checks.extend(_buffer_checks(result, cell))
     return tuple(checks)
 
 
 def _sample_v1(record, direction, method, cell, intent, *, current_analysis):
+    buffers = "socket_buffer_bytes" in cell.parameters
     if record.spec.phase == "warmup":
         return None, "warmup_run"
+    if (
+        buffers
+        and record.exception
+        and record.exception.type_name == "iperf3_lib.exceptions.UnsupportedFeatureError"
+    ):
+        return None, "unsupported"
     if record.status != "completed" or record.artifact is None:
         return None, record.status
     result = record.artifact.result
+    if buffers:
+        start = result.raw.get("start")
+        if (
+            result.reporting_role != "client"
+            or not isinstance(start, dict)
+            or "accepted_connection" in start
+        ):
+            return None, "client_evidence_required"
+        test = start.get("test_start")
+        if not isinstance(test, dict) or test.get("protocol") != "TCP":
+            return None, "protocol_mismatch"
+        if test.get("reverse") != int(cell.config.reverse) or test.get("bidir") != int(
+            cell.config.bidirectional
+        ):
+            return None, "method_mismatch"
     if result.execution is None or result.execution.method != method:
         return None, "method_mismatch"
     if result.protocol != Protocol(record.spec.config.protocol).value:

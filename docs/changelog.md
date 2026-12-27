@@ -6,6 +6,8 @@ These pages describe `main`. Released versions remain available through
 
 ## Unreleased
 
+- [Compare TCP socket buffers and stream counts](guides/sweeps.md#choose-tested-tcp-settings)
+  with repeated, randomized measurements. Buffer sweeps use a new v2 archive.
 - [Compare saved sequential v2 histories](guides/regressions.md) for changes in
   median throughput and the fraction of measured time below a service threshold.
 - Export a sequential plan directly to v2 JSON with

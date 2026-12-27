@@ -149,7 +149,7 @@ The supported public surface consists of the symbols documented in the
 public submodules (`config`, `server_config`, `iperf_client`, `iperf_server`,
 `result`, `artifacts`, `analysis`, `tcp_diagnostics`, `trials`, `assessments`, `async_trials`,
 `plan_execution`, `plan_reports`, `regressions`, `concurrent_trials`, `concurrent_execution`,
-`concurrent_reports`, `sweeps`, `sweep_reports`, `adaptive`,
+`concurrent_reports`, `sweeps`, `sweep_reports`, `tcp_tuning`, `adaptive`,
 `adaptive_execution`, `adaptive_reports`, `events`, `intent`, `capabilities`,
 `native_options`, `reports`, `exceptions`, and `exporters.prometheus`).
 Documented signatures, default
@@ -196,7 +196,8 @@ validate both `kind` and `schema_version`:
 | --- | --- | --- |
 | `iperf3-lib.result` | `1` | `iperf3_lib.artifacts` |
 | `iperf3-lib.assessment` | `1` (`median-summary-v1`) | `iperf3_lib.reports` |
-| `iperf3-lib.sweep` | `1` (`sweep-summary-v1`) | `iperf3_lib.sweep_reports` |
+| `iperf3-lib.sweep` | `1` (`receiver-cell-median-v1`) | `iperf3_lib.sweep_reports` |
+| `iperf3-lib.sweep` | `2` (`receiver-cell-buffer-v2`, socket buffer axis) | `iperf3_lib.sweep_reports` |
 | `iperf3-lib.plan-execution` | `2` (`sequential-owned`) | `iperf3_lib.plan_reports` |
 | `iperf3-lib.plan-execution` | `3` (`bounded-concurrent`) | `iperf3_lib.concurrent_reports` |
 | `iperf3-lib.adaptive-udp` | `1` (`conservative-tested-rates-v1`) | `iperf3_lib.adaptive_reports` |
