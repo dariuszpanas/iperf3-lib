@@ -8,7 +8,7 @@ import re
 import types
 from dataclasses import dataclass, field, fields
 from importlib.metadata import version
-from typing import Any, Literal, Never, Union, get_args, get_origin, get_type_hints
+from typing import Any, Literal, Never, Union, get_args, get_origin
 
 from . import adaptive
 from .artifacts import ArtifactProducer
@@ -16,6 +16,7 @@ from .reports import (
     ReportValidationError,
     UnsupportedReportVersionError,
     _convert,
+    _model_schema,
     plan_result_from_dict,
     plan_result_to_dict,
 )
@@ -129,7 +130,7 @@ def _field(spec, value, path, *, encoding):
 
 
 def _model(model, value, path, *, encoding):
-    declared = fields(model)
+    declared, hints = _model_schema(model)
     if encoding:
         if not isinstance(value, model):
             _fail(path, f"expected {model.__name__}")
@@ -138,7 +139,6 @@ def _model(model, value, path, *, encoding):
         data = _object(value, path)
         if set(data) != {item.name for item in declared}:
             _fail(path, "object must contain exactly the declared adaptive-UDP v1 fields")
-    hints = get_type_hints(model)
     values = {
         item.name: _field(
             hints[item.name], data[item.name], f"{path}/{item.name}", encoding=encoding

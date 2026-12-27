@@ -112,6 +112,12 @@ by the child is preserved even if cancellation arrives before the plan receives 
 `execution_success` requires all trials completed, confirmed cleanup and no stop
 reason. Pauses run globally from one trial's completion to the next trial's start.
 
+Once execution ends, the library validates and copies the history on a separate
+reporting thread. The await includes this work. The recorded execution time
+ends before the copy starts. Cancelling during the copy still delivers detached
+evidence, including all completed trials. An earlier cancellation, timeout or
+cleanup failure retains precedence.
+
 A worker crash or transport failure produces an `exception` record with the
 original error and any events already delivered to the plan. With
 `stop_on_error=True`, subsequent trials remain `not_run`; otherwise execution

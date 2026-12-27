@@ -8,6 +8,8 @@ import math
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 from ._ipc import IPCError, encode_frame
 from .artifacts import artifact_from_result
@@ -30,6 +32,29 @@ from .trials import (
     _seconds,
     prepare_plan,
 )
+
+
+async def _snapshot[T](build: Callable[[], T]) -> tuple[T, asyncio.CancelledError | None]:
+    """Drain one snapshot even across repeated cancellation, preserving the first signal."""
+    # The default executor may be saturated by queued client calls. Scope this
+    # thread to one snapshot so no idle pool survives the plan or a later fork.
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="iperf3-report") as executor:
+        try:
+            work = executor.submit(build)
+        except RuntimeError:
+            # Submission can enqueue work before thread startup fails. Discard
+            # that item before falling back so cleanup owners remain available.
+            executor.shutdown(cancel_futures=True)
+            return build(), None
+        future = asyncio.wrap_future(work)
+        cancelled = None
+        while not future.done():
+            try:
+                await asyncio.wait((future,))
+            except asyncio.CancelledError as error:
+                if cancelled is None:
+                    cancelled = error
+        return future.result(), cancelled
 
 
 async def _execute(
@@ -280,13 +305,28 @@ class _Run:
             self.stop_reason,
             self.timeout,
         )
+        outcome, cancelled = await _snapshot(lambda: self._outcome(result))
+        if isinstance(outcome, BaseException):
+            raise outcome from self.cause
+        if cancelled is not None:
+            # A late cancellation must retain completed records and any prior
+            # soft stop that explains why some trials were never admitted.
+            partial = replace(outcome, stop_reason=outcome.stop_reason or "cancelled")
+            error, _ = await _snapshot(lambda: PlanCancelledError(partial, *cancelled.args))
+            raise error from cancelled
+        return outcome
+
+    def _outcome(
+        self, result: PlanExecutionResult
+    ) -> PlanExecutionResult | PlanCleanupError | PlanCancelledError | PlanTimeoutError:
+        # Exception constructors also validate and detach the complete history.
         if self.cleanup_errors:
-            raise PlanCleanupError(result, tuple(self.cleanup_errors)) from self.cause
+            return PlanCleanupError(result, tuple(self.cleanup_errors))
         if self.stop_reason == "cancelled":
             args = self.cause.args if self.cause is not None else ()
-            raise PlanCancelledError(result, *args) from self.cause
+            return PlanCancelledError(result, *args)
         if self.stop_reason == "timeout":
-            raise PlanTimeoutError(result) from self.cause
+            return PlanTimeoutError(result)
         from .plan_reports import snapshot_plan_execution
 
         return snapshot_plan_execution(result)

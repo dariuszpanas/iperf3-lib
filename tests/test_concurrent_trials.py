@@ -1009,6 +1009,51 @@ async def test_second_task_creation_failure_closes_coroutine_and_keeps_peer_owne
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("eager", [False, True])
+async def test_factory_cancellation_drains_admitted_peers_before_snapshot(
+    monkeypatch, client_type, eager
+):
+    """A cancellation during submission must not strand a peer or lose the partial plan."""
+    plan = _plan()
+    clients = _Clients(monkeypatch, client_type, plan)
+    loop = asyncio.get_running_loop()
+    parent = loop.create_task(_run(plan))
+    children, rejected = [], []
+
+    def submit(coroutine, **kwargs):
+        if children:
+            rejected.append(coroutine)
+            raise asyncio.CancelledError("submission cancelled")
+        child = (
+            asyncio.eager_task_factory(loop, coroutine, **kwargs)
+            if eager
+            else loop.create_task(coroutine, **kwargs)
+        )
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(asyncio, "create_task", submit)
+    try:
+        with pytest.raises(ConcurrentPlanCancelledError, match="submission cancelled") as caught:
+            await _settled(parent)
+        assert children[0].done()
+        assert inspect.getcoroutinestate(rejected[0]) == inspect.CORO_CLOSED
+        assert [r.status for r in caught.value.partial_result.trials] == [
+            "cancelled",
+            "cancelled",
+            "not_run",
+        ]
+        assert caught.value.partial_result.cleanup_confirmed
+    finally:
+        clients.unblock()
+        for coroutine in rejected:
+            coroutine.close()
+        for child in children:
+            await _finish(child)
+        await _finish(parent)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fail", [False, True])
 async def test_eager_task_factory_consumes_immediate_outcome_before_further_admission(
     monkeypatch, client_type, fail

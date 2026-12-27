@@ -4,6 +4,21 @@ These pages describe `main`. Released versions remain available through
 [GitHub releases](https://github.com/dariuszpanas/iperf3-lib/releases) and
 [PyPI](https://pypi.org/project/iperf3-lib/).
 
+## Unreleased
+
+- Preserve client results when JSON servers repeat their target bitrate in the
+  embedded server start, including during streaming.
+- Correct duration-weighted percentile selection at exact time boundaries.
+  Interval-based stream balance now enforces the sample minimum per stream.
+- Match integer reporting intervals to native float observations for new
+  adaptive UDP experiments while preserving archived decisions.
+- Reject fixed client port ranges that would overflow across streams or
+  directions before starting traffic.
+- Preserve plan timeout and cleanup evidence for integer subclasses such as
+  `IntEnum`. Drain admitted peers if a concurrent task factory cancels submission.
+- Reuse report model metadata and move final async plan snapshot validation
+  and copying off the event loop.
+
 ## 0.4.2 — 2026-11-02
 
 Published on [PyPI](https://pypi.org/project/iperf3-lib/0.4.2/) and as
