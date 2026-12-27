@@ -6,6 +6,8 @@ These pages describe `main`. Released versions remain available through
 
 ## Unreleased
 
+- Group interval positions once when evaluating multi-stream balance.
+  The original interval indexes remain visible in diagnostics and evidence.
 - Preserve client results when JSON servers repeat their target bitrate in the
   embedded server start, including during streaming.
 - Correct duration-weighted percentile selection at exact time boundaries.
