@@ -550,6 +550,166 @@ def test_stream_balance_applies_minimum_to_each_stream_after_omissions():
     assert [item.code for item in allowed.diagnostics] == ["interval.omitted"]
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"omitted": True},
+        {"omitted": None},
+        {"bytes": None},
+        {"duration_seconds": None},
+        {"start_seconds": 0, "end_seconds": 3},
+        {"start_seconds": 2, "end_seconds": 5},
+        {"bits_per_second": 0},
+    ],
+)
+@pytest.mark.parametrize(
+    "policy",
+    [
+        IntervalPolicy(),
+        IntervalPolicy(
+            unknown_omission="include", derive_duration_from_bounds=True, minimum_intervals=1
+        ),
+    ],
+)
+def test_interval_balance_matches_individual_stability_with_mixed_provenance(change, policy):
+    """Grouped results preserve each selection's diagnostic order and original paths."""
+    result = _result()
+    first, last = result.intervals
+    result.intervals = [
+        replace(last, scope="stream", stream_id=7, **change),
+        replace(first, scope="stream", stream_id=0, direction="unknown"),
+        replace(first, scope="stream", stream_id=None, omitted=True),
+        replace(last, scope="stream", stream_id=0),
+        replace(first, scope="unknown", stream_id=7),
+        replace(first, scope="stream", stream_id=7, observation=None),
+        replace(first, scope="stream", stream_id=None),
+        replace(first, scope="stream", stream_id=25, observation=None),
+        replace(first, scope="stream", stream_id=7),
+        replace(first, scope="stream", stream_id=0),
+        replace(first, scope="stream", stream_id=12, observation="sender", bytes=-1),
+        replace(first, scope="stream", stream_id=13, direction="server_to_client", bytes=-1),
+        replace(first, bytes=-1),
+    ]
+    original = copy.deepcopy(result)
+    balance = stream_balance(
+        result,
+        direction="client_to_server",
+        observation="receiver",
+        source="intervals",
+        policy=policy,
+    )
+    assert [item.stream_id for item in balance.per_stream] == [0, 7]
+    diagnostics = []
+    for item in balance.per_stream:
+        stability = interval_stability(
+            result,
+            selection=Selection("client_to_server", "receiver", "stream", item.stream_id),
+            policy=policy,
+            quantiles=(),
+        )
+        assert item.throughput_bps == (
+            None
+            if stability.quality == "insufficient_data"
+            else stability.interval_bytes_throughput_bps
+        )
+        assert item.measured_seconds == stability.coverage.measured_seconds
+        assert item.evidence == stability.evidence
+        diagnostics.extend(stability.diagnostics)
+    assert [ref.path for ref in balance.per_stream[0].evidence] == ["/intervals/9", "/intervals/3"]
+    assert balance.diagnostics[:-1] == tuple(diagnostics)
+    assert balance.diagnostics[-1].code == "stream.incomplete_coverage"
+    assert balance.quality == "partial"
+    assert balance.valid_streams == sum(
+        item.throughput_bps is not None for item in balance.per_stream
+    )
+    assert balance.stream_coverage_fraction == balance.valid_streams / 2
+    assert result == original
+
+
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        ({"scope": "aggregate", "observation": "bad"}, "/intervals/1 has invalid direction"),
+        ({"stream_id": None, "bytes": -1}, "/intervals/1/bytes"),
+        ({"stream_id": 5, "observation": None, "omitted": 1}, "/intervals/1/omitted"),
+        ({"stream_id": 5, "duration_seconds": -1}, "/intervals/1/duration_seconds"),
+    ],
+)
+def test_interval_balance_errors_keep_original_indices_and_precedence(change, error):
+    """Global provenance checks and selected-value errors follow source order."""
+    result = _result()
+    stream = replace(result.intervals[0], scope="stream", stream_id=5)
+    result.intervals = [stream, replace(stream, **change), replace(stream, scope="bad")]
+    with pytest.raises(ValueError, match=error):
+        stream_balance(
+            result, direction="client_to_server", observation="receiver", source="intervals"
+        )
+
+
+def test_ambiguous_intervals_alone_do_not_identify_a_stream():
+    """An ID on an unattributable record cannot qualify a separate anonymous interval."""
+    result = _result()
+    first, last = result.intervals
+    result.intervals = [
+        replace(first, scope="stream", stream_id=5, direction="unknown"),
+        replace(last, scope="stream", stream_id=None),
+    ]
+    balance = stream_balance(
+        result, direction="client_to_server", observation="receiver", source="intervals"
+    )
+    assert balance.quality == "insufficient_data"
+    assert balance.per_stream == ()
+    assert [item.code for item in balance.diagnostics] == ["stream.incomplete_coverage"]
+
+
+@pytest.mark.parametrize("stream_id", [None, 5])
+def test_interval_balance_rejects_non_interval_entries_in_source_order(stream_id):
+    """Malformed entries retain their index even in the absence of an identified stream."""
+    result = _result()
+    stream = replace(result.intervals[0], scope="stream", stream_id=stream_id)
+    result.intervals = [stream, None]
+    with pytest.raises(ValueError, match="/intervals/1 must be an IntervalStats"):
+        stream_balance(
+            result, direction="client_to_server", observation="receiver", source="intervals"
+        )
+    if stream_id is not None:
+        stream.bytes = -1
+        with pytest.raises(ValueError, match="/intervals/0/bytes"):
+            stream_balance(
+                result, direction="client_to_server", observation="receiver", source="intervals"
+            )
+
+
+def test_interval_balance_scans_the_source_once_for_many_streams():
+    """Input visits scale with the interval count, independently of the number of sockets."""
+
+    class CountedIntervals(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    result = _result(parallel=128)
+    result.intervals = CountedIntervals(
+        replace(interval, scope="stream", stream_id=stream)
+        for interval in result.intervals
+        for stream in reversed(range(128))
+    )
+    balance = stream_balance(
+        result, direction="client_to_server", observation="receiver", source="intervals"
+    )
+    assert result.intervals.scans == 1
+    assert balance.quality == "complete"
+    assert balance.valid_streams == 128
+    assert balance.jain_fairness_index == 1
+    assert [ref.path for ref in balance.per_stream[0].evidence] == [
+        "/intervals/127",
+        "/intervals/255",
+    ]
+
+
 def test_duplicate_unknown_and_excess_stream_identities():
     """Run-local socket identities cannot be invented or counted twice."""
     result = _result()

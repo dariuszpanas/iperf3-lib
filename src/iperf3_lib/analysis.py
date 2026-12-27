@@ -10,9 +10,10 @@ from __future__ import annotations
 import math
 import statistics
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from heapq import merge
 from itertools import accumulate
 from typing import Literal
 
@@ -599,27 +600,86 @@ class _Sample:
     path: str
 
 
-def _interval_samples(result: Result, selection: Selection, policy: IntervalPolicy):
+type _IndexedInterval = tuple[int, IntervalStats]
+
+
+def _valid_provenance(interval: IntervalStats) -> bool:
+    return (
+        interval.direction in ("client_to_server", "server_to_client", "unknown")
+        and interval.observation in ("sender", "receiver", None)
+        and interval.scope in ("aggregate", "stream", "unknown")
+    )
+
+
+def _may_match(
+    interval: IntervalStats, direction: Direction, observation: Observation, scope: str
+) -> bool:
+    return (
+        interval.direction in (direction, "unknown")
+        and interval.observation in (observation, None)
+        and interval.scope in (scope, "unknown")
+    )
+
+
+def _stream_intervals(
+    result: Result, direction: Direction, observation: Observation
+) -> Iterator[tuple[int, Iterable[_IndexedInterval]]]:
+    """Group once, retaining source indices and the order of shared diagnostics."""
+    intervals = result.intervals
+    identities: set[int] = set()
+    groups: dict[int, list[int]] = {}
+    shared: list[int] = []
+    malformed = None
+    for index, interval in enumerate(intervals):
+        # Defer global validation to preserve the first error in source order.
+        if not isinstance(interval, IntervalStats):
+            if malformed is None:
+                malformed = index
+            shared.append(index)
+            continue
+        # Only exact provenance establishes a stream. Ambiguous entries can
+        # still supply diagnostics for a stream identified elsewhere.
+        if (
+            interval.scope == "stream"
+            and interval.direction == direction
+            and interval.observation == observation
+            and interval.stream_id is not None
+        ):
+            identities.add(interval.stream_id)
+        elif not _valid_provenance(interval):
+            shared.append(index)
+            continue
+        elif not _may_match(interval, direction, observation, "stream"):
+            continue
+        if type(interval.stream_id) is int:
+            groups.setdefault(interval.stream_id, []).append(index)
+        else:
+            shared.append(index)
+    if not identities and malformed is not None:
+        raise ValueError(f"/intervals/{malformed} must be an IntervalStats")
+    for identity in sorted(identities):
+        # Release each group as its offsets become retained evidence paths.
+        indices: Iterable[int] = groups.pop(identity, [])
+        if shared:
+            indices = merge(indices, shared)
+        yield identity, ((index, intervals[index]) for index in indices)
+
+
+def _interval_samples(
+    intervals: Iterable[_IndexedInterval], selection: Selection, policy: IntervalPolicy
+):
     samples: list[_Sample] = []
     diagnostics: list[AnalysisDiagnostic] = []
     selected = omitted = unknown = missing = 0
     bounds: list[tuple[float, float]] = []
     coverage_unknown = False
-    for index, interval in enumerate(result.intervals):
+    for index, interval in intervals:
         path = f"/intervals/{index}"
         if not isinstance(interval, IntervalStats):
             raise ValueError(f"{path} must be an IntervalStats")
-        if (
-            interval.direction not in ("client_to_server", "server_to_client", "unknown")
-            or interval.observation not in ("sender", "receiver", None)
-            or interval.scope not in ("aggregate", "stream", "unknown")
-        ):
+        if not _valid_provenance(interval):
             raise ValueError(f"{path} has invalid direction, observation or scope")
-        if (
-            interval.direction not in (selection.direction, "unknown")
-            or interval.observation not in (selection.observation, None)
-            or interval.scope not in (selection.scope, "unknown")
-        ):
+        if not _may_match(interval, selection.direction, selection.observation, selection.scope):
             continue
         if selection.scope == "stream" and interval.stream_id not in (selection.stream_id, None):
             continue
@@ -872,7 +932,19 @@ def interval_stability(
                 ),
             ),
         )
-    samples, coverage, diagnostics, overlap, gaps = _interval_samples(result, selection, policy)
+    return _interval_stability(
+        enumerate(result.intervals), selection, policy, threshold_bps, quantiles
+    )
+
+
+def _interval_stability(
+    intervals: Iterable[_IndexedInterval],
+    selection: Selection,
+    policy: IntervalPolicy,
+    threshold_bps: float | None,
+    quantiles: tuple[float, ...],
+) -> StabilityAnalysis:
+    samples, coverage, diagnostics, overlap, gaps = _interval_samples(intervals, selection, policy)
     evidence = tuple(EvidenceRef(sample.path) for sample in samples)
     if not samples or overlap:
         if not samples:
@@ -1063,19 +1135,12 @@ def stream_balance(
             )
             rates.append(StreamRate(identity, rate, duration, (EvidenceRef(path),)))
     else:
-        identities = {
-            interval.stream_id
-            for interval in result.intervals
-            if interval.scope == "stream"
-            and interval.direction == direction
-            and interval.observation == observation
-            and interval.stream_id is not None
-        }
-        for identity in sorted(identities):
-            analysis = interval_stability(
-                result,
+        for identity, intervals in _stream_intervals(result, direction, observation):
+            analysis = _interval_stability(
+                intervals,
                 selection=Selection(direction, observation, "stream", identity),
                 policy=policy,
+                threshold_bps=None,
                 quantiles=(),
             )
             # Stability retains descriptive rates even for histories below the minimum.
