@@ -190,6 +190,53 @@ def test_admission_detaches_config_and_resolved_intent_before_executor_code(cloc
     assert result.trials[0].spec.resolved_config.rate == 500
 
 
+def test_admission_canonicalizes_integer_inputs_without_relaxing_report_validation():
+    """All plan inputs must use their original numeric value and survive a strict snapshot."""
+    from iperf3_lib.reports import ReportValidationError, plan_result_from_dict, plan_result_to_dict
+
+    class Count(int):
+        def __int__(self):
+            return -1
+
+    config = ClientConfig(
+        "host", duration=Count(1), control_keepalive=(Count(10), Count(2), Count(3))
+    )
+    intent = RateIntent(per_stream_bps=Count(800))
+    plan = prepare_plan(
+        [TrialSpec("one", "cell", "measured", Count(0), config, intent)],
+        policy=TrialPolicy(repetitions=Count(1), warmup_runs=Count(0), max_trials=Count(1)),
+        budget=PlanBudget(Count(1), Count(100)),
+        order_seed=Count(0),
+    )
+    spec = plan.trials[0]
+    assert spec.config.control_keepalive == (10, 2, 3)
+    assert spec.resolved_config.rate == 800
+    assert spec.rate_intent is not None
+    assert all(
+        type(value) is int
+        for value in (
+            spec.repetition,
+            spec.config.duration,
+            *spec.config.control_keepalive,
+            spec.rate_intent.per_stream_bps,
+            plan.policy.repetitions,
+            plan.policy.warmup_runs,
+            plan.policy.max_trials,
+            plan.budget.max_active_seconds,
+            plan.budget.max_payload_bytes,
+            plan.order_seed,
+        )
+    )
+    data = plan_result_to_dict(run_plan(plan, executor=lambda _: completed()))
+    for invalid in (True, Count(1)):
+        data["plan"]["trials"][0]["config"]["duration"] = invalid
+        with pytest.raises(ReportValidationError, match="expected an integer"):
+            plan_result_from_dict(data)
+    spec.config.control_keepalive = (10, True, 3)
+    with pytest.raises(TypeError, match="control_keepalive"):
+        run_plan(plan, executor=lambda _: pytest.fail("executed invalid plan"))
+
+
 def test_mutated_plan_is_revalidated_before_execution(clock):
     """Frozen containers do not bypass validation of their mutable nested configs."""
     plan = prepared()
