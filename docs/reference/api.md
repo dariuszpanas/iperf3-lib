@@ -582,10 +582,21 @@ dumps_sweep_report(report, *, indent=None) -> str
 loads_sweep_report(text: str | bytes) -> SweepReport
 ```
 
-The strict sweep-v1 envelope embeds common plan-result and compatibility payloads.
-It uses the shared `ReportValidationError` and `UnsupportedReportVersionError`.
-See [bounded sweeps](../guides/sweeps.md) for admission, ordering, qualification,
-method separation and the frozen report contract.
+Sweeps with a `socket_buffer_bytes` axis use schema 2. All other sweeps use
+schema 1. Both embed the common plan-result and compatibility payloads and
+use the shared `ReportValidationError` and `UnsupportedReportVersionError`.
+
+Import from `iperf3_lib.tcp_tuning`.
+
+```text
+recommend_tcp_settings(sweep, *, comparison, direction="client_to_server",
+                       best_fraction=0.95, preference="fewest_streams") -> TcpTuningResult
+```
+
+Pass a `SweepResult` and `ComparisonPolicy`. The result includes all tested
+cells, qualified cell IDs in preference order and a recommended cell ID or
+`None`. See [choose tested TCP settings](../guides/sweeps.md#choose-tested-tcp-settings)
+for the experimental design, buffer checks and selection rules.
 
 <span id="adaptive-udp-experiments-unreleased"></span>
 
