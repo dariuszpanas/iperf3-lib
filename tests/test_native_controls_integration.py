@@ -81,6 +81,31 @@ def test_worker_tcp_network_controls_match_native_run(iperf3_server):
 
 
 @pytest.mark.parametrize(
+    "address,base,options",
+    [
+        ("127.0.0.2", 65534, {"parallel": 2}),
+        ("127.0.0.3", 65534, {"parallel": 2, "reverse": True}),
+        ("127.0.0.4", 65534, {"bidirectional": True}),
+        ("127.0.0.5", 65532, {"parallel": 2, "bidirectional": True}),
+    ],
+    ids=["parallel", "reverse", "bidirectional", "parallel-bidirectional"],
+)
+def test_last_valid_client_port_range_binds_every_stream(iperf3_server, address, base, options):
+    """Use separate loopback addresses so TCP TIME_WAIT cannot mask the range boundary."""
+    result = _run(
+        iperf3_server,
+        address_family="ipv4",
+        bind_address=address,
+        client_port=base,
+        rate=500_000,
+        **options,
+    )
+    connected = result.raw["start"]["connected"]
+    assert all(stream["local_host"] == address for stream in connected)
+    assert sorted(stream["local_port"] for stream in connected) == list(range(base, 65536))
+
+
+@pytest.mark.parametrize(
     ("name", "native_name", "count"),
     [("bytes_to_send", "bytes", 32768), ("blocks_to_send", "blocks", 16)],
 )

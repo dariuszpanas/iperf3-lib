@@ -136,7 +136,9 @@ def _validated_options(role: str, options: dict[str, Any]) -> dict[str, Any]:
     if role == "client":
         from .config import ClientConfig
 
-        return asdict(ClientConfig(**options))
+        config = ClientConfig(**options)
+        config._validate_client_ports()
+        return asdict(config)
     if role == "server":
         from .server_config import ServerConfig
 

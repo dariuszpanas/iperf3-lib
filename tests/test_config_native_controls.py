@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from iperf3_lib import Client, _execution, async_trials, native_options
 from iperf3_lib.config import (
     LEGACY_CONFIG_FIELDS,
     ClientConfig,
@@ -17,6 +18,9 @@ from iperf3_lib.config import (
     config_to_dict,
     requires_worker,
 )
+from iperf3_lib.reports import plan_result_from_dict, plan_result_to_dict
+from iperf3_lib.result import Result, result_from_iperf_json
+from iperf3_lib.trials import PlanBudget, TrialPolicy, prepare_trials, run_plan
 
 INTEGER_OPTIONS = [
     ("client_port", 1, 65535, {}),
@@ -86,6 +90,69 @@ def test_native_integers_reject_out_of_range_or_coerced_values(
     error = ValueError if invalid in {"below", "above"} else TypeError
     with pytest.raises(error, match=name):
         ClientConfig("localhost", **context, **{name: value})
+
+
+@pytest.mark.parametrize(
+    "options,last_base",
+    [
+        ({"parallel": 2}, 65534),
+        ({"parallel": 2, "reverse": True}, 65534),
+        ({"bidirectional": True}, 65534),
+        ({"bidirectional": True, "parallel": 2}, 65532),
+        ({"parallel": 128}, 65408),
+        ({"bidirectional": True, "parallel": 128}, 65280),
+    ],
+)
+def test_client_port_range_checked_before_launch(monkeypatch, options, last_base):
+    """Admit a final port of 65535, then reject one more on the same mutable config."""
+    config = ClientConfig("localhost", client_port=last_base, **options)
+    client = Client(config)
+    launches = []
+
+    def worker(role, requested, **kwargs):
+        launches.append(requested["client_port"])
+        return Result(ok=False, error="offline")
+
+    monkeypatch.setattr(_execution, "run_worker", worker)
+    client.run()
+    config.client_port = last_base + 1
+    with pytest.raises(ValueError, match=f"client_port must be at most {last_base}"):
+        client.run()
+    assert launches == [last_base]
+    with pytest.raises(ValueError, match="client_port"):
+        native_options._validated_options("client", config_to_dict(config))
+
+
+@pytest.mark.asyncio
+async def test_archived_port_overflow_is_readable_but_prevents_the_whole_plan(monkeypatch):
+    """A historical second request must not let the first trial run during replay."""
+    plan = prepare_trials(
+        ClientConfig("localhost", parallel=2, client_port=65534),
+        policy=TrialPolicy(repetitions=2),
+        budget=PlanBudget(None, None),
+    )
+
+    def offline(spec):
+        result = result_from_iperf_json({"error": "recorded failure"}, reporting_role="client")
+        result.execution.configuration.requested = config_to_dict(spec.config)
+        return result
+
+    history = plan_result_to_dict(run_plan(plan, executor=offline))
+    second = history["trials"][1]
+    for spec in (history["plan"]["trials"][1], second["spec"]):
+        spec["config"]["client_port"] = spec["resolved_config"]["client_port"] = 65535
+    second["artifact"]["result"]["execution"]["configuration"]["requested"]["client_port"] = 65535
+    restored = plan_result_from_dict(history)
+    assert plan_result_to_dict(restored) == history
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("a trial started before all source port ranges had been checked")
+
+    monkeypatch.setattr(async_trials, "_execute", forbidden)
+    with pytest.raises(ValueError, match="client_port"):
+        run_plan(restored.plan, executor=forbidden)
+    with pytest.raises(ValueError, match="client_port"):
+        await async_trials.arun_plan(restored.plan)
 
 
 @pytest.mark.parametrize("name", BOOLEAN_OPTIONS)

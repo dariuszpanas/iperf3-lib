@@ -306,6 +306,8 @@ def run_plan(
     plan = prepare_plan(
         plan.trials, policy=plan.policy, budget=plan.budget, order_seed=plan.order_seed
     )
+    for spec in plan.trials:
+        spec.config._validate_client_ports()
     execute = executor if executor is not None else _native_execute
     started_at, started = time.time(), time.monotonic()
     pause_elapsed = 0.0

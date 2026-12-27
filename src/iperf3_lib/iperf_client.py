@@ -154,6 +154,7 @@ class Client:
     ) -> Result:
         """Share admission and result metadata across direct and isolated execution."""
         cfg = replace(self.cfg)
+        cfg._validate_client_ports()
         if self._password is not None and cfg.username is None:
             raise ValueError("password requires username and rsa_public_key_path")
         caller_config = config_to_dict(cfg)
