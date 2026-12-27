@@ -134,6 +134,41 @@ callbacks delivered to this collector; `events_dropped` counts retention drops.
 Neither measures native or transport event loss. Partial events are diagnostic
 evidence, not complete results or eligible performance samples.
 
+## Export a sequential plan as v2 JSON
+
+In the development build, use `dumps_plan_execution(execution)` when you only
+need JSON. In an async application, `await adumps_plan_execution(execution)`
+performs the same work on a reporting thread. Both accept the
+`PlanExecutionResult` returned by `arun_plan` or an interruption's
+`partial_result`.
+
+```python
+from iperf3_lib.async_trials import arun_plan
+from iperf3_lib.plan_reports import adumps_plan_execution
+
+async def run_and_export(plan):
+    execution = await arun_plan(plan, timeout=30)
+    return await adumps_plan_execution(execution, indent=2)
+```
+
+For the same evidence, writer version and indentation, both exports produce
+the same JSON as `dumps_plan_report(plan_report_from_execution(execution))`.
+They validate the current history and artifacts on every call and skip the
+intermediate report snapshot. To preserve an existing report's producer and
+extensions, use `dumps_plan_report(report)`.
+
+Keep nested results, settings and event data unchanged until export finishes.
+If the reporting thread cannot start, export falls back to the calling thread.
+If you cancel the async export, it waits for the writer to stop reading the
+history and then raises the first `asyncio.CancelledError`. Exporting partial
+evidence leaves any cleanup owners with the original `PlanCleanupError`.
+The functions return text. File I/O is up to the caller.
+
+To compare export time, peak Python allocations and event loop responsiveness,
+run `uv run --frozen python scripts/benchmark_plan_export.py` from the repository
+root. It replays a saved bidirectional client result offline across 50 trials,
+then repeats with cancellation during trial 49.
+
 `PlanExecutionResult` and `PlanTrialRecord` are separate from the synchronous v1
 models. `plan_report_from_execution`, `dumps_plan_report` / `loads_plan_report`,
 and `plan_report_to_dict` / `plan_report_from_dict` use the standalone

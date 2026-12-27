@@ -12,6 +12,7 @@ from typing import Any, Never, Union, get_args, get_origin
 
 from ._ipc import IPCError, encode_frame
 from .artifacts import ArtifactProducer, dumps_artifact
+from .async_trials import _snapshot
 from .events import NativeEvent
 from .plan_execution import PlanExecutionReport, PlanExecutionResult, PlanTrialRecord
 from .reports import (
@@ -257,11 +258,13 @@ def snapshot_plan_execution(execution: PlanExecutionResult) -> PlanExecutionResu
     return snapshot
 
 
+def _writer_report(execution: PlanExecutionResult) -> PlanExecutionReport:
+    return PlanExecutionReport(execution, ArtifactProducer("iperf3-lib", version("iperf3-lib")))
+
+
 def plan_report_from_execution(execution: PlanExecutionResult) -> PlanExecutionReport:
     """Snapshot owned plan evidence with the current report writer's identity."""
-    return PlanExecutionReport(
-        snapshot_plan_execution(execution), ArtifactProducer("iperf3-lib", version("iperf3-lib"))
-    )
+    return _writer_report(snapshot_plan_execution(execution))
 
 
 def plan_report_from_dict(mapping: dict[str, Any]) -> PlanExecutionReport:
@@ -294,6 +297,43 @@ def plan_report_to_dict(report: PlanExecutionReport) -> dict[str, Any]:
 def dumps_plan_report(report: PlanExecutionReport, *, indent: int | None = None) -> str:
     """Serialize a deterministic standalone report without dropping partial outcomes."""
     return json.dumps(plan_report_to_dict(report), sort_keys=True, indent=indent, allow_nan=False)
+
+
+def dumps_plan_execution(execution: PlanExecutionResult, *, indent: int | None = None) -> str:
+    """Validate a sequential execution and serialize its standalone v2 report directly.
+
+    Produces the same JSON as dumps_plan_report(plan_report_from_execution(execution)).
+    Each call checks the current evidence, including nested mutable results.
+    """
+    # No intermediate model escapes, so the report writer's detached mapping
+    # and full readback validation suffice at this single public boundary.
+    return dumps_plan_report(_writer_report(execution), indent=indent)
+
+
+async def adumps_plan_execution(
+    execution: PlanExecutionResult, *, indent: int | None = None
+) -> str:
+    """Run dumps_plan_execution on a reporting thread and drain it on cancellation.
+
+    Keep the execution and its nested evidence unchanged until this await settles.
+    The first task cancellation is propagated after the writer stops reading them.
+    """
+
+    def encode() -> str | Exception:
+        try:
+            return dumps_plan_execution(execution, indent=indent)
+        except Exception as error:
+            # Preserve a cancellation delivered while validation was still pending.
+            return error
+
+    outcome, cancelled = await _snapshot(encode)
+    if cancelled is not None:
+        if isinstance(outcome, Exception):
+            raise cancelled from outcome
+        raise cancelled
+    if isinstance(outcome, Exception):
+        raise outcome
+    return outcome
 
 
 def loads_plan_report(text: str | bytes) -> PlanExecutionReport:
@@ -392,6 +432,8 @@ def render_plan_junit(report: PlanExecutionReport) -> str:
 
 
 __all__ = [
+    "adumps_plan_execution",
+    "dumps_plan_execution",
     "dumps_plan_report",
     "loads_plan_report",
     "plan_report_from_dict",

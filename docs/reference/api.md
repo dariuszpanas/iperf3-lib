@@ -483,6 +483,8 @@ plan_report_from_execution(execution) -> PlanExecutionReport
 plan_report_to_dict(report) -> dict
 plan_report_from_dict(mapping) -> PlanExecutionReport
 dumps_plan_report(report, *, indent=None) -> str
+dumps_plan_execution(execution: PlanExecutionResult, *, indent=None) -> str
+await adumps_plan_execution(execution: PlanExecutionResult, *, indent=None) -> str
 loads_plan_report(text: str | bytes) -> PlanExecutionReport
 snapshot_plan_execution(execution) -> PlanExecutionResult
 render_plan_text(report) -> str
@@ -497,6 +499,11 @@ exceptions but do not reinterpret assessment-v1 or sweep-v1 histories. See
 for cancellation, retention limits and compatibility boundaries. Existing v2
 archives remain readable; new exception records carrying event evidence require
 the updated v2 reader.
+
+The [direct execution writers](../guides/trials.md#export-a-sequential-plan-as-v2-json)
+validate current evidence and use the installed writer identity. Keep the input
+unchanged until the call completes. Async cancellation waits for the writer to
+finish before propagating the first cancellation.
 
 <span id="bounded-concurrent-plans-unreleased"></span>
 

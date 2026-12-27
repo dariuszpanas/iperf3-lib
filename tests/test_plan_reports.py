@@ -1,7 +1,9 @@
 """Strict v2 partial execution archives without changing frozen v1 reports."""
 
+import asyncio
 import copy
 import json
+import threading
 import xml.etree.ElementTree as ET
 from dataclasses import replace
 from pathlib import Path
@@ -9,6 +11,7 @@ from typing import Literal, Union, get_type_hints
 
 import pytest
 
+from iperf3_lib import plan_reports
 from iperf3_lib._cancellation import _ExecutionControl
 from iperf3_lib._ipc import encode_frame
 from iperf3_lib.analysis import ComparisonPolicy
@@ -27,6 +30,8 @@ from iperf3_lib.plan_execution import (
 )
 from iperf3_lib.plan_reports import (
     _field,
+    adumps_plan_execution,
+    dumps_plan_execution,
     dumps_plan_report,
     loads_plan_report,
     plan_report_from_dict,
@@ -139,6 +144,112 @@ def exception_execution(*, returned_evidence=False, dropped_only=False):
         diagnostics=("Result could not be encoded",) if returned_evidence else (),
     )
     return replace(current, trials=(current.trials[0], failed, current.trials[2]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [None, "cancelled", "timeout", "cleanup_failed", "exception"])
+@pytest.mark.parametrize("indent", [None, 2])
+async def test_execution_exports_match_the_composed_writer_byte_for_byte(stop, indent):
+    """The single-call paths retain every declared record, partial event and producer."""
+    current = (
+        exception_execution(returned_evidence=True) if stop == "exception" else execution(stop)
+    )
+    report = plan_report_from_execution(current)
+    expected = dumps_plan_report(report, indent=indent)
+    assert dumps_plan_execution(current, indent=indent) == expected
+    assert await adumps_plan_execution(current, indent=indent) == expected
+    assert loads_plan_report(expected) == report
+
+
+def test_direct_export_validates_one_detached_history(monkeypatch):
+    """One public write validates one copy even for timeout evidence from an exception."""
+    current = PlanTimeoutError(execution("timeout")).partial_result
+    histories = []
+    validate = plan_reports._validate_history
+
+    def observe(history):
+        histories.append(history)
+        validate(history)
+
+    monkeypatch.setattr(plan_reports, "_validate_history", observe)
+    dumps_plan_execution(current)
+    assert histories == [current]
+    assert histories[0].trials[0].artifact.result.raw is not current.trials[0].artifact.result.raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["artifact", "settings", "event", "oversize", "timing"])
+async def test_execution_exports_revalidate_after_nested_mutation(mutation):
+    """A successful export cannot authorize later invalid writes of the same history."""
+    current = execution("timeout")
+    snapshot = plan_report_from_execution(current)
+    before = dumps_plan_execution(current)
+    current.trials[0].artifact.result.raw["changed"] = "Δ"
+    after = await adumps_plan_execution(current)
+    assert after != before
+    assert before == dumps_plan_report(snapshot)
+    assert (
+        after
+        == dumps_plan_execution(current)
+        == dumps_plan_report(plan_report_from_execution(current))
+    )
+
+    if mutation == "artifact":
+        current.trials[0].artifact.result.ok = False
+    elif mutation == "settings":
+        current.plan.trials[0].config.rate = 400
+    elif mutation == "event":
+        current.trials[1].partial_events[0].data["bytes"] = float("nan")
+    elif mutation == "oversize":
+        current.trials[1].partial_events[0].data["large"] = "x" * 65536
+    else:
+        current = replace(current, elapsed_seconds=0)
+    with pytest.raises(ReportValidationError) as baseline:
+        dumps_plan_report(plan_report_from_execution(current))
+    with pytest.raises(ReportValidationError) as direct:
+        dumps_plan_execution(current)
+    with pytest.raises(ReportValidationError) as off_loop:
+        await adumps_plan_execution(current)
+    assert str(direct.value) == str(off_loop.value) == str(baseline.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [False, True])
+async def test_async_export_waits_for_writer_before_propagating_first_cancel(monkeypatch, invalid):
+    """Even a late validation failure cannot abandon a reader or mask cancellation."""
+    owner = IperfCleanupError("unconfirmed", control=_ExecutionControl())
+    failure = PlanCleanupError(execution("cleanup_failed"), (owner,))
+    current = failure.partial_result
+    if invalid:
+        current.trials[0].artifact.result.ok = False
+    loop, loop_thread = asyncio.get_running_loop(), threading.current_thread()
+    entered, release = asyncio.Event(), threading.Event()
+    writers = []
+
+    def gated(*args, **kwargs):
+        writers.append(threading.current_thread())
+        loop.call_soon_threadsafe(entered.set)
+        assert writers[0] is not loop_thread
+        assert release.wait(5)
+        return dumps_plan_execution(*args, **kwargs)
+
+    monkeypatch.setattr(plan_reports, "dumps_plan_execution", gated)
+    task = asyncio.create_task(adumps_plan_execution(current))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        for message in ("first", "repeated"):
+            task.cancel(message)
+            await asyncio.sleep(0)
+            assert not task.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError) as cancelled:
+        await task
+    assert cancelled.value.args == ("first",)
+    assert isinstance(cancelled.value.__cause__, ReportValidationError) is invalid
+    assert len(writers) == 1 and not writers[0].is_alive()
+    assert failure.cleanup_errors[0] is owner
+    assert not current.cleanup_confirmed
 
 
 @pytest.mark.parametrize(
@@ -470,7 +581,11 @@ def test_frozen_v2_fixture_preserves_its_exact_schema_and_partial_evidence():
     """A retained fixture detects accidental field or archive-contract drift."""
     path = Path(__file__).parent / "fixtures" / "plan-reports" / "v2-cancelled-synthetic.json"
     retained = json.loads(path.read_text(encoding="utf-8"))
-    assert plan_report_to_dict(plan_report_from_dict(retained)) == retained
+    restored = plan_report_from_dict(retained)
+    exported = loads_plan_report(dumps_plan_execution(restored.execution))
+    assert exported == plan_report_from_execution(restored.execution)
+    assert exported.execution == restored.execution
+    assert plan_report_to_dict(restored) == retained
     current = plan_report_to_dict(report("cancelled"))
     current["execution"]["trials"][0]["artifact"]["producer"]["version"] = "fixture-development"
     assert current == retained
