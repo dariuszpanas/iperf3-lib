@@ -195,6 +195,41 @@ def test_adaptive_native_scenario_compiles():
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("interval", [1, 1.0])
+def test_adaptive_reporting_interval_matches_native_getter(iperf3_server, interval):
+    """Integer and float requests qualify the same rate with positive UDP traffic."""
+    from iperf3_lib import Client, ClientConfig
+    from iperf3_lib.adaptive import AdaptiveUDPPolicy, prepare_adaptive_udp
+    from iperf3_lib.adaptive_execution import run_adaptive_udp
+    from iperf3_lib.trials import PlanBudget, TrialPolicy
+
+    host, port = iperf3_server
+    rate = 1_000_000
+    plan = prepare_adaptive_udp(
+        ClientConfig(
+            host, port=port, protocol="udp", duration=1, blksize=1200, interval_seconds=interval
+        ),
+        (rate,),
+        policy=TrialPolicy(repetitions=1, pause_seconds=0.1),
+        budget=PlanBudget(2, 250_000),
+        adaptive_policy=AdaptiveUDPPolicy(rate, rate, 1, 0, 5, 1, 0.9),
+    )
+
+    def execute(spec):
+        return Client(spec.config, rate_intent=spec.rate_intent).run(timeout=10)
+
+    result = run_adaptive_udp(plan, executor=execute)
+    assert result.highest_eligible_bps == rate
+    for batch in result.batches:
+        measurement = batch.execution.trials[0].artifact.result
+        assert measurement.raw["end"]["sum_received"]["bytes"] > 0
+        assert measurement.extensions["iperf3_lib.native_configuration"]["interval_seconds"] == {
+            "getter": "iperf_get_test_stats_interval",
+            "value": 1.0,
+        }
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("case", CASES)
 def test_native_adaptive_udp_preserves_measured_decisions(case, record_property, tmp_path):
     """Real sender and receiver evidence establishes only tested adaptive decisions."""

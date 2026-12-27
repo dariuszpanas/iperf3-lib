@@ -228,9 +228,14 @@ def prepare_adaptive_udp(
     adaptive_policy: AdaptiveUDPPolicy,
 ) -> PreparedAdaptiveUDP:
     """Admit the entire initial grid and detach fixed settings before any execution."""
-    return _prepare_v1(
+    prepared = _prepare_v1(
         config, initial_rates, policy=policy, budget=budget, adaptive_policy=adaptive_policy
     )
+    # Match the native interval getter's float representation only on new
+    # admissions. Replaying a v1 history must retain its original JSON types.
+    if prepared.config.interval_seconds is not None:
+        prepared.config.interval_seconds = float(prepared.config.interval_seconds)
+    return prepared
 
 
 def _validated_prepared_v1(prepared):
