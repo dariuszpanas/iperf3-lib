@@ -8,6 +8,7 @@ import pytest
 
 from iperf3_lib import _event_capture, _ipc
 from iperf3_lib._event_capture import BoundedDocumentCapture, EventCapture
+from iperf3_lib.artifacts import ArtifactValidationError, loads_artifact
 from iperf3_lib.exceptions import IperfLibraryError
 
 # The server start shape captured from native libiperf 3.19.1, including its
@@ -27,6 +28,8 @@ _SERVER_START = (
     b'"num_streams":2,"blksize":1200,"omit":0,"duration":1,"bytes":0,"blocks":0,'
     b'"reverse":0,"tos":0,"target_bitrate":500000,"bidir":0,"fqrate":0,"interval":0.25}}'
 )
+_SERVER_DOCUMENT = b'{"start":' + _SERVER_START + b',"intervals":[],"end":{}}'
+_CLIENT_DOCUMENT = b'{"start":{},"end":{},"server_output_json":' + _SERVER_DOCUMENT + b"}"
 
 
 def encoded(kind, data):
@@ -62,7 +65,7 @@ def test_native_server_start_accepts_its_identical_duplicate_rate(representation
     payload = (
         b'{"event":"start","data":' + _SERVER_START + b"}"
         if representation == "stream"
-        else b'{"start":' + _SERVER_START + b',"intervals":[],"end":{}}'
+        else _SERVER_DOCUMENT
     )
     capture, messages = run_capture([payload], live_events=True)
     assert capture.malformed == 0
@@ -76,6 +79,33 @@ def test_native_server_start_accepts_its_identical_duplicate_rate(representation
     direct.finalize()
     assert direct.error is None
     assert direct.parse_document(payload) == json.loads(payload)
+
+
+@pytest.mark.parametrize("representation", ["stream", "document"])
+def test_client_preserves_embedded_server_start_with_duplicate_rate(representation):
+    """Client output carries the server's original start in a document or an event."""
+    payload = (
+        b'{"event":"server_output_json","data":' + _SERVER_DOCUMENT + b"}"
+        if representation == "stream"
+        else _CLIENT_DOCUMENT
+    )
+    capture, messages = run_capture([payload], live_events=True)
+    assert capture.malformed == 0
+    assert capture.raw["server_output_json"] == json.loads(_SERVER_DOCUMENT)
+    assert messages[0]["kind"] == (
+        "server_output" if representation == "stream" else "native_document"
+    )
+    capture.recover_document(_CLIENT_DOCUMENT)
+    assert capture.complete_document_source == "getter"
+    assert capture.raw == json.loads(_CLIENT_DOCUMENT)
+
+
+def test_duplicate_native_bitrate_is_still_invalid_in_ipc_and_archives():
+    """Only native input accepts this repeated key, before encoding normalized JSON."""
+    with pytest.raises(_ipc.IPCError, match="duplicate"):
+        _ipc.FrameDecoder().feed(len(_CLIENT_DOCUMENT).to_bytes(4, "big") + _CLIENT_DOCUMENT)
+    with pytest.raises(ArtifactValidationError, match="duplicate"):
+        loads_artifact(b'{"result":{"raw":' + _CLIENT_DOCUMENT + b"}}")
 
 
 @pytest.mark.parametrize(
@@ -92,6 +122,12 @@ def test_native_server_start_accepts_its_identical_duplicate_rate(representation
         b'{"start":{"test_start":{"target_bitrate":1,"target_bitrate":1}}}',
         b'{"event":"interval","data":{"target_bitrate":1,"target_bitrate":1}}',
         b'{"start":{"sock_bufsize":0,"sock_bufsize":0}}',
+        b'{"server_output_json":{"start":{"target_bitrate":1,"target_bitrate":2}}}',
+        b'{"server_output_json":{"start":{"target_bitrate":1,"target_bitrate":1,"target_bitrate":1}}}',
+        b'{"server_output_json":{"end":{"target_bitrate":1,"target_bitrate":1}}}',
+        b'{"event":"server_output_json","data":{"start":{"sock_bufsize":0,"sock_bufsize":0}}}',
+        b'{"event":"interval","data":' + _SERVER_DOCUMENT + b"}",
+        b'{"other":' + _SERVER_DOCUMENT + b',"server_output_json":' + _SERVER_DOCUMENT + b"}",
     ],
     ids=[
         "conflicting",
@@ -103,6 +139,12 @@ def test_native_server_start_accepts_its_identical_duplicate_rate(representation
         "nested",
         "interval",
         "other",
+        "server-conflicting",
+        "server-third",
+        "server-wrong-path",
+        "server-other-key",
+        "wrong-event",
+        "identical-object-at-unrelated-path",
     ],
 )
 def test_native_server_duplicate_exception_remains_path_and_value_specific(payload):

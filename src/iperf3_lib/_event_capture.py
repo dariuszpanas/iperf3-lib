@@ -49,15 +49,18 @@ def _native_object(copied: bytes, maximum: int) -> dict[str, Any]:
     )
     if not isinstance(data, dict):
         raise ValueError("native JSON must be an object")
-    # libiperf server start output repeats this integer once, identically, in
-    # both streamed start.data and a complete document's start object. Keep this
-    # observed native quirk separate from strict transport JSON validation.
-    wrapped = "event" in data and "data" in data
-    start = data.get("data") if wrapped and data.get("event") == "start" else None
-    if not wrapped:
-        start = data.get("start")
-    if any(value is not start for value in repeated_rates):
-        raise ValueError("duplicate native JSON field outside native start")
+    # A server repeats its rate in start, including when a client requests
+    # the server's JSON. Match by identity so equal objects elsewhere fail.
+    if repeated_rates:
+        if "event" in data and "data" in data:
+            start = data["data"] if data["event"] == "start" else None
+            server = data["data"] if data["event"] == "server_output_json" else None
+        else:
+            start = data.get("start")
+            server = data.get("server_output_json")
+        server_start = server.get("start") if isinstance(server, dict) else None
+        if any(value is not start and value is not server_start for value in repeated_rates):
+            raise ValueError("duplicate native JSON field outside native start")
     _check_json(data, maximum)
     return data
 
