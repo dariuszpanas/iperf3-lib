@@ -14,6 +14,11 @@ from iperf3_lib.adaptive import (
     prepare_adaptive_udp,
     summarize_adaptive_udp,
 )
+from iperf3_lib.adaptive_reports import (
+    dumps_adaptive_udp_report,
+    loads_adaptive_udp_report,
+    report_from_adaptive_udp,
+)
 from iperf3_lib.config import ClientConfig
 from iperf3_lib.result import VerifiedSetting, result_from_iperf_json
 from iperf3_lib.trials import PlanBudget, TrialPolicy, run_plan
@@ -402,6 +407,40 @@ def test_unverified_native_target_never_establishes_eligibility(kind):
 
     result = finish(prepared(), execute)
     assert result.outcome == "inconclusive"
+
+
+def _with_interval(spec, observed=1.0):
+    result = synthetic_result(spec)
+    result.raw["start"]["test_start"]["interval"] = observed
+    result.execution.configuration.effective["interval_seconds"] = VerifiedSetting(
+        observed, "verified", ["/raw/start/test_start/interval"]
+    )
+    return result
+
+
+@pytest.mark.parametrize("interval", [1, 1.0])
+def test_new_adaptive_intervals_match_float_receipts_without_changing_caller(interval):
+    """Numeric spellings agree but a different interval still disqualifies the run."""
+    config = ClientConfig(
+        "host", protocol="udp", duration=1, blksize=1200, interval_seconds=interval
+    )
+    plan = prepared(config=config)
+    assert finish(plan, _with_interval).highest_eligible_bps == 1600
+    assert type(config.interval_seconds) is type(interval)
+    assert type(plan.config.interval_seconds) is float
+    assert finish(plan, lambda spec: _with_interval(spec, 0.5)).outcome == "inconclusive"
+
+
+def test_archived_integer_interval_retains_v1_mismatch():
+    """An old plan containing an integer request replays its original exact comparison."""
+    plan = prepared()
+    legacy = replace(plan, config=replace(plan.config, interval_seconds=1))
+    result = finish(legacy, _with_interval)
+    assert result.outcome == "inconclusive"
+    report = report_from_adaptive_udp(result)
+    restored = loads_adaptive_udp_report(dumps_adaptive_udp_report(report))
+    assert restored == report
+    assert type(restored.result.prepared.config.interval_seconds) is int
 
 
 def test_activated_advanced_setting_needs_its_own_native_receipt():
