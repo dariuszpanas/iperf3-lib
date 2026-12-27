@@ -12,6 +12,8 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Iterator
+from dataclasses import fields, is_dataclass
+from json.encoder import encode_basestring
 from typing import Any, BinaryIO, overload
 
 from .exceptions import IperfLibraryError
@@ -41,38 +43,55 @@ class IPCError(IperfLibraryError):
     """A worker frame, session identity or bounded transport contract was invalid."""
 
 
-def _check_json(value: Any, maximum: int) -> None:
-    """Reject cycles/deep trees and lower-bound oversize before JSON serialization."""
+def _check_json(value: Any, maximum: int, *, projected: bool = False) -> int:
+    """Validate JSON and count a lower bound, or exact bytes for typed projections.
+
+    Native and IPC inputs are already bounded by their actual frame bytes. A
+    projected event has no frame, so count its compact UTF-8 representation
+    during the same walk. Only that path accepts dataclass envelopes.
+    """
     active: set[int] = set()
-    minimum = 0
+    size = 0
 
     def visit(item: Any, depth: int) -> None:
-        nonlocal minimum
+        nonlocal size
         if depth > _MAX_DEPTH:
             raise IPCError("Worker JSON nesting exceeds the protocol limit")
         kind = type(item)
         if item is None or kind is bool:
-            minimum += 4 if item is None or item is True else 5
+            size += 4 if item is None or item is True else 5
         elif kind is str:
-            minimum += len(item) + 2
-            if minimum > maximum:
+            if size + len(item) + 2 > maximum:
                 raise IPCError("Worker frame exceeds its byte limit")
-            if _SURROGATE.search(item) is not None:
+            if not item.isascii() and _SURROGATE.search(item) is not None:
                 raise IPCError("Worker JSON strings cannot contain unpaired surrogates")
+            if not projected:
+                size += len(item) + 2
+            elif len(item) <= _STRING_CHUNK:
+                size += len(encode_basestring(item).encode("utf-8"))
+            else:
+                size += 2
+                for chunk in _json_string_chunks(item):
+                    size += len(chunk)
+                    if size > maximum:
+                        raise IPCError("Worker frame exceeds its byte limit")
         elif kind is int:
             # Every 4 bits require at least one decimal digit; this avoids
             # converting an arbitrarily large integer merely to reject it.
-            minimum += max(1, item.bit_length() // 4)
+            minimum = max(1, item.bit_length() // 4)
+            if size + minimum > maximum:
+                raise IPCError("Worker frame exceeds its byte limit")
+            size += len(str(item)) if projected else minimum
         elif kind is float:
             if not math.isfinite(item):
                 raise IPCError("Worker JSON cannot contain nonfinite numbers")
-            minimum += 1
+            size += len(repr(item)) if projected else 1
         elif kind in (dict, list, tuple):
             identity = id(item)
             if identity in active:
                 raise IPCError("Worker JSON cannot contain circular references")
-            minimum += 2 + max(0, len(item) - 1)
-            if minimum > maximum:
+            size += 2 + max(0, len(item) - 1)
+            if size > maximum:
                 raise IPCError("Worker frame exceeds its byte limit")
             active.add(identity)
             try:
@@ -80,7 +99,7 @@ def _check_json(value: Any, maximum: int) -> None:
                     for key, child in item.items():
                         if type(key) is not str:
                             raise IPCError("Worker JSON object keys must be strings")
-                        minimum += 1
+                        size += 1
                         visit(key, depth + 1)
                         visit(child, depth + 1)
                 else:
@@ -88,12 +107,35 @@ def _check_json(value: Any, maximum: int) -> None:
                         visit(child, depth + 1)
             finally:
                 active.remove(identity)
+        elif projected and is_dataclass(item) and not isinstance(item, type):
+            # Materialize only this model's fields. Raw evidence, measurements
+            # and their nested values stay in place until individually visited.
+            visit({field.name: getattr(item, field.name) for field in fields(item)}, depth)
         else:
             raise IPCError(f"Unsupported worker JSON value: {kind.__name__}")
-        if minimum > maximum:
+        if size > maximum:
             raise IPCError("Worker frame exceeds its byte limit")
 
     visit(value, 0)
+    return size
+
+
+def projected_event_size(event: Any) -> int:
+    """Count the exact framed size without building or retaining the event frame."""
+    try:
+        body_size = _check_json(
+            {"type": "live_event", "event": event}, MAX_EVENT_BYTES, projected=True
+        )
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise IPCError("Worker message cannot be encoded as strict UTF-8 JSON") from exc
+    return _HEADER.size + body_size
+
+
+def _json_string_chunks(value: str) -> Iterator[bytes]:
+    """Escape the interior of a JSON string with bounded temporary allocations."""
+    for start in range(0, len(value), _STRING_CHUNK):
+        escaped = encode_basestring(value[start : start + _STRING_CHUNK])
+        yield escaped[1:-1].encode("utf-8")
 
 
 def _json_chunks(value: Any) -> Iterator[bytes]:
@@ -101,9 +143,7 @@ def _json_chunks(value: Any) -> Iterator[bytes]:
     kind = type(value)
     if kind is str:
         yield b'"'
-        for start in range(0, len(value), _STRING_CHUNK):
-            escaped = json.dumps(value[start : start + _STRING_CHUNK], ensure_ascii=False)
-            yield escaped[1:-1].encode("utf-8")
+        yield from _json_string_chunks(value)
         yield b'"'
     elif kind is dict:
         yield b"{"

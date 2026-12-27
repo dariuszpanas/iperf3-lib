@@ -6,6 +6,8 @@ These pages describe `main`. Released versions remain available through
 
 ## Unreleased
 
+- Count the exact UTF-8 size of typed live events without building a second
+  frame. Queue admission rechecks mutable payloads against the byte limit.
 - Group interval positions once when evaluating multi-stream balance.
   The original interval indexes remain visible in diagnostics and evidence.
 - Preserve client results when JSON servers repeat their target bitrate in the

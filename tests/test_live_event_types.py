@@ -33,7 +33,7 @@ from iperf3_lib.events import (
     UnknownPayload,
 )
 from iperf3_lib.exceptions import IperfCleanupError
-from iperf3_lib.result import ExecutionMetadata, Result, result_from_iperf_json
+from iperf3_lib.result import ExecutionMetadata, JSONValue, Result, result_from_iperf_json
 
 FIXTURES = Path(__file__).parent / "fixtures" / "native"
 NATIVE = sorted(FIXTURES.glob("*/*.json"))
@@ -92,6 +92,9 @@ def test_native_fixture_projection_reuses_canonical_measurements(path):
     assert document.payload.raw == raw
     assert document.payload.intervals == tuple(
         Measurement(**asdict(v)) for v in canonical.intervals
+    )
+    assert live_event_size(document) == len(
+        _ipc.encode_frame({"type": "live_event", "event": asdict(document)})
     )
     assert all(
         v.start_seconds != document.arrival_offset_seconds for v in document.payload.intervals
@@ -205,6 +208,62 @@ def test_projection_size_is_bounded_after_normalized_expansion():
     assert len(_ipc.encode_frame(message)) <= _ipc.MAX_EVENT_BYTES + 4
     with pytest.raises(_ipc.IPCError, match="byte limit"):
         LiveProjector("client").project(message, delivery_sequence=1)
+
+
+@pytest.mark.parametrize("length", [0, 4095, 4096, 4097, 10000])
+def test_projected_size_matches_compact_utf8_and_header(length):
+    """Chunk boundaries, escaped names and every primitive match the wire encoder."""
+    text = ('測🙂"\\\n\t\x00' * 1500)[:length]
+    values: list[JSONValue] = [
+        None,
+        False,
+        True,
+        -42,
+        2**64 - 1,
+        -0.0,
+        5e-324,
+        1.7976931348623157e308,
+    ]
+    event = LiveEvent("unknown", UnknownPayload("future", {text: [text, values, values]}))
+    envelope = {"type": "live_event", "event": asdict(event)}
+    body = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert _ipc.encode_frame(envelope)[4:] == body
+    assert live_event_size(event) == len(body) + 4
+
+
+def test_projected_size_rechecks_mutable_payload_without_encoding_a_frame(monkeypatch):
+    """The event body may fill the limit exactly and must be charged again after mutation."""
+    raw: dict[str, JSONValue] = {"padding": ""}
+    event = LiveEvent("unknown", UnknownPayload("future", raw))
+    with pytest.raises(_ipc.IPCError, match="Unsupported"):
+        _ipc.encode_frame({"type": "live_event", "event": event})
+    monkeypatch.setattr(_ipc, "encode_frame", lambda *args: pytest.fail("built a full frame"))
+    padding = "x" * (_ipc.MAX_EVENT_BYTES + 4 - live_event_size(event))
+    raw["padding"] = padding
+    assert live_event_size(event) == _ipc.MAX_EVENT_BYTES + 4
+    raw["padding"] = padding + "x"
+    with pytest.raises(_ipc.IPCError, match="byte limit"):
+        live_event_size(event)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), "\ud800", {1: "key"}, b"bytes"])
+def test_projected_size_rejects_non_json_evidence(bad):
+    """Counting instead of serializing cannot admit invalid worker evidence."""
+    with pytest.raises(_ipc.IPCError):
+        live_event_size(LiveEvent("unknown", UnknownPayload("future", bad)))
+
+
+def test_projected_size_retains_depth_and_cycle_checks():
+    """Invalid mutable JSON fails before an unbounded recursive copy can occur."""
+    raw = []
+    raw.append(raw)
+    with pytest.raises(_ipc.IPCError, match="circular"):
+        live_event_size(LiveEvent("unknown", UnknownPayload("future", raw)))
+    raw = []
+    for _ in range(65):
+        raw = [raw]
+    with pytest.raises(_ipc.IPCError, match="nesting"):
+        live_event_size(LiveEvent("unknown", UnknownPayload("future", raw)))
 
 
 @pytest.mark.parametrize(
