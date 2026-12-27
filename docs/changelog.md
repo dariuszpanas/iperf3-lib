@@ -6,6 +6,8 @@ These pages describe `main`. Released versions remain available through
 
 ## Unreleased
 
+- [Compare saved sequential v2 histories](guides/regressions.md) for changes in
+  median throughput and the fraction of measured time below a service threshold.
 - Export a sequential plan directly to v2 JSON with
   [synchronous and async writers](guides/trials.md#export-a-sequential-plan-as-v2-json),
   including partial results after interruption.

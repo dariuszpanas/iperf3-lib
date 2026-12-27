@@ -41,14 +41,16 @@ SCENARIO = textwrap.dedent(
     import _native_resource_inventory as inventory
     from iperf3_lib import _execution
     from iperf3_lib import async_trials as plan_runner
+    from iperf3_lib.analysis import ComparisonPolicy
     from iperf3_lib.async_trials import arun_plan
     from iperf3_lib.config import ClientConfig
     from iperf3_lib.iperf_client import Client
     from iperf3_lib.iperf_server import Server
     from iperf3_lib.plan_execution import PlanCancelledError, PlanTimeoutError
     from iperf3_lib.plan_reports import (
-        dumps_plan_report, loads_plan_report, plan_report_from_execution,
+        adumps_plan_execution, dumps_plan_report, loads_plan_report, plan_report_from_execution,
     )
+    from iperf3_lib.regressions import RegressionPolicy, compare_plan_reports
     from iperf3_lib.server_config import ServerConfig
     from iperf3_lib.trials import PlanBudget, TrialPolicy, TrialSpec, prepare_plan
 
@@ -328,6 +330,20 @@ SCENARIO = textwrap.dedent(
                 assert restored == report
                 assert restored.execution == execution
                 assert restored.kind == 'iperf3-lib.plan-execution' and restored.schema_version == 2
+                assert await adumps_plan_execution(execution) == persisted
+                if case == 'completed-tcp':
+                    # A saved run compared to itself must have full local interval
+                    # coverage, verified controls and zero change on both metrics.
+                    delta = compare_plan_reports(
+                        report, restored,
+                        policy=RegressionPolicy('client_to_server', 'sender', 400_000),
+                        comparison=ComparisonPolicy('loopback', ('client', 'server')),
+                    )
+                    assert delta.outcome == 'no_regression', (
+                        delta.reasons, [row.exclusions for row in delta.baseline.trials],
+                        delta.compatibility.diagnostics,
+                    )
+                    assert delta.throughput_change_bps == delta.below_threshold_fraction_change == 0
                 # Mutating the caller's original request must not alter the
                 # partial/complete result or the saved report snapshot.
                 plan.trials[0].config.server = 'changed.invalid'
