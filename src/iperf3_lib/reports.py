@@ -8,6 +8,7 @@ import math
 import types
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
+from functools import cache
 from typing import Any, Literal, Never, TypeAliasType, Union, get_args, get_origin, get_type_hints
 
 from ._evidence import has_observed_evidence
@@ -180,9 +181,14 @@ def _convert(spec, value, path, *, encoding=False):
     return value
 
 
+@cache
+def _model_schema(model):
+    """Resolve annotations once per declared report class, never per input record."""
+    return dataclasses.fields(model), get_type_hints(model)
+
+
 def _model(model, value, path, *, encoding=False):
-    fields = dataclasses.fields(model)
-    hints = get_type_hints(model)
+    fields, hints = _model_schema(model)
     extras = {
         TrialSpec: {"resolved_config"},
         PlanResult: {"execution_success"},

@@ -7,15 +7,20 @@ import math
 import re
 import types
 import xml.etree.ElementTree as ET
-from dataclasses import fields
 from importlib.metadata import version
-from typing import Any, Never, Union, get_args, get_origin, get_type_hints
+from typing import Any, Never, Union, get_args, get_origin
 
 from ._ipc import IPCError, encode_frame
 from .artifacts import ArtifactProducer, dumps_artifact
 from .events import NativeEvent
 from .plan_execution import PlanExecutionReport, PlanExecutionResult, PlanTrialRecord
-from .reports import ReportValidationError, UnsupportedReportVersionError, _convert, _xml_text
+from .reports import (
+    ReportValidationError,
+    UnsupportedReportVersionError,
+    _convert,
+    _model_schema,
+    _xml_text,
+)
 from .trials import _json_evidence, prepare_plan
 
 _MODELS = {PlanExecutionReport, PlanExecutionResult, PlanTrialRecord, ArtifactProducer, NativeEvent}
@@ -63,8 +68,7 @@ def _field(spec, value, path, *, encoding):
 
 
 def _model(model, value, path, *, encoding):
-    declared = fields(model)
-    hints = get_type_hints(model)
+    declared, hints = _model_schema(model)
     extra = {"execution_success", "cleanup_confirmed"} if model is PlanExecutionResult else set()
     if encoding:
         if not isinstance(value, model):

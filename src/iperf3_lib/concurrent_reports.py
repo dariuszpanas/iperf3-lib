@@ -6,9 +6,8 @@ import json
 import math
 import types
 import xml.etree.ElementTree as ET
-from dataclasses import fields
 from importlib.metadata import version
-from typing import Any, Union, get_args, get_origin, get_type_hints
+from typing import Any, Union, get_args, get_origin
 
 from ._ipc import IPCError, encode_frame
 from .artifacts import ArtifactProducer, dumps_artifact
@@ -22,7 +21,7 @@ from .concurrent_execution import (
 from .events import NativeEvent
 from .plan_reports import _NAMESPACE, _STATUSES, _fail, _object
 from .plan_reports import _field as _scalar_field
-from .reports import UnsupportedReportVersionError, _xml_text
+from .reports import UnsupportedReportVersionError, _model_schema, _xml_text
 from .trials import _json_evidence
 
 _MODELS = {
@@ -58,7 +57,7 @@ def _field(spec, value, path, *, encoding):
 
 
 def _model(model, value, path, *, encoding):
-    declared, hints = fields(model), get_type_hints(model)
+    declared, hints = _model_schema(model)
     extra = {"execution_success", "cleanup_confirmed"} if model is ConcurrentPlanResult else set()
     if encoding:
         if not isinstance(value, model):

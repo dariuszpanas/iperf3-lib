@@ -115,6 +115,12 @@ takes precedence when cleanup is unconfirmed, and retains every original
 `IperfCleanupError` in `cleanup_errors`, including its process owner. All three
 expose a detached `partial_result`.
 
+After workers settle, a separate reporting thread validates and copies the
+history. This work can extend the await beyond the recorded execution time.
+Cancellation during the copy preserves completed trials and any earlier
+admission stop. An existing cancellation, timeout or cleanup failure still
+takes precedence.
+
 The result records two decisions: `stop_reason` and `stopped_offset_seconds`
 describe the first admission stop; `termination_reason` and
 `termination_offset_seconds` describe the first forced termination. For example,

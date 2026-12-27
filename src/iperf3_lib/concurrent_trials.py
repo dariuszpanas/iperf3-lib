@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .artifacts import artifact_from_result
-from .async_trials import _Events, _exception, _execute
+from .async_trials import _Events, _exception, _execute, _snapshot
 from .concurrent_execution import (
     ConcurrentExecutionPolicy,
     ConcurrentPlanCancelledError,
@@ -140,7 +140,7 @@ class _Run:
         task: asyncio.Future[Result]
         try:
             task = asyncio.create_task(operation)
-        except Exception as error:
+        except (Exception, asyncio.CancelledError) as error:
             # A task factory can fail after peers were admitted. No worker was
             # acquired for this trial; close its unsubmitted coroutine and use
             # the same outcome path without abandoning any existing owners.
@@ -310,13 +310,44 @@ class _Run:
             termination_offset_seconds=self.termination_offset,
             timeout_seconds=self.timeout,
         )
+        outcome, cancelled = await _snapshot(lambda: self._outcome(result))
+        if isinstance(outcome, BaseException):
+            raise outcome from self.cause
+        if cancelled is not None:
+            # Execution has already ended. Record cancellation at that boundary
+            # without altering earlier admission stops or individual outcomes.
+            partial = replace(
+                outcome,
+                stop_reason=outcome.stop_reason or "cancelled",
+                stopped_offset_seconds=(
+                    outcome.elapsed_seconds
+                    if outcome.stopped_offset_seconds is None
+                    else outcome.stopped_offset_seconds
+                ),
+                termination_reason="cancelled",
+                termination_offset_seconds=outcome.elapsed_seconds,
+            )
+            error, _ = await _snapshot(
+                lambda: ConcurrentPlanCancelledError(partial, *cancelled.args)
+            )
+            raise error from cancelled
+        return outcome
+
+    def _outcome(
+        self, result: ConcurrentPlanResult
+    ) -> (
+        ConcurrentPlanResult
+        | ConcurrentPlanCleanupError
+        | ConcurrentPlanCancelledError
+        | ConcurrentPlanTimeoutError
+    ):
         if self.cleanup_errors:
-            raise ConcurrentPlanCleanupError(result, tuple(self.cleanup_errors)) from self.cause
+            return ConcurrentPlanCleanupError(result, tuple(self.cleanup_errors))
         if self.termination_reason == "cancelled":
             args = self.cause.args if self.cause is not None else ()
-            raise ConcurrentPlanCancelledError(result, *args) from self.cause
+            return ConcurrentPlanCancelledError(result, *args)
         if self.termination_reason == "timeout":
-            raise ConcurrentPlanTimeoutError(result) from self.cause
+            return ConcurrentPlanTimeoutError(result)
         from .concurrent_reports import snapshot_concurrent_execution
 
         return snapshot_concurrent_execution(result)
