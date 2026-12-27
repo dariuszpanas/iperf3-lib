@@ -320,6 +320,8 @@ async def arun_plan(plan: PreparedPlan, *, timeout: float | None = None) -> Plan
     plan = prepare_plan(
         plan.trials, policy=plan.policy, budget=plan.budget, order_seed=plan.order_seed
     )
+    for spec in plan.trials:
+        spec.config._validate_client_ports()
     return await _Run(plan, timeout).run()
 
 

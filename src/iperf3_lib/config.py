@@ -238,6 +238,18 @@ class ClientConfig:
         if self.payload_file is not None and self.repeating_payload:
             raise ValueError("payload_file and repeating_payload cannot be combined")
 
+    def _validate_client_ports(self) -> None:
+        """Check the execution range while allowing historical requests to be decoded."""
+        if self.client_port is None:
+            return
+        # libiperf offsets the base once per stream, then again for the second
+        # direction. A port of 65536 would wrap to an ephemeral port on bind.
+        count = self.parallel * (2 if self.bidirectional else 1)
+        if self.client_port + count - 1 > 65535:
+            raise ValueError(
+                f"client_port must be at most {65536 - count} for {count} data streams"
+            )
+
 
 def _text(name: str, value: str) -> None:
     """Validate text before it crosses a NUL-terminated native boundary."""

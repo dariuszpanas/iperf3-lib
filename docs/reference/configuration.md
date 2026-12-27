@@ -66,7 +66,7 @@ and `no_delay=False`.
 | --- | --- |
 | `bind_address` | Nonempty, NUL-free local address string. |
 | `bind_device` | Nonempty, NUL-free local device-name string; separate from address binding. |
-| `client_port` | Data-stream source port, 1–65,535. |
+| `client_port` | First data-stream source port, 1–65,535. The full range must fit before execution. |
 | `address_family` | `"auto"`, `"ipv4"`, or `"ipv6"`. |
 | `socket_buffer_bytes` | Requested socket-buffer bytes, 1–536,870,912; observed kernel sizes may differ. |
 | `congestion_control` | Nonempty, NUL-free TCP algorithm name. |
@@ -78,6 +78,13 @@ and `no_delay=False`.
 SCTP. A configured algorithm or device must also exist on the executing host. Strings are validated
 before crossing the native boundary; this does not establish reachability,
 permissions, or kernel support.
+
+With a fixed `client_port`, reserve `parallel` consecutive ports for a forward
+or reverse test and `2 * parallel` for a bidirectional test. For example, a
+bidirectional test with `parallel=2` can start at 65,532 and use ports through
+65,535. A higher base raises `ValueError` before the client or the first trial
+in a plan starts. Historical requests remain readable, including those that
+would overflow on replay.
 
 ### Termination, intervals and pacing
 
