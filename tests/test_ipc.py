@@ -179,20 +179,25 @@ def test_encoder_enforces_exact_serialized_byte_limit(text):
 
 
 def test_encoder_escapes_large_string_in_bounded_segments(monkeypatch):
-    """A huge escaped token is never passed wholesale to the JSON string encoder."""
-    original = _ipc.json.dumps
+    """Both framing and projected size checks escape large tokens in bounded pieces."""
+    original = _ipc.encode_basestring
     largest = 0
 
-    def bounded_dumps(value, **kwargs):
+    def bounded_escape(value):
         nonlocal largest
-        if isinstance(value, str):
-            largest = max(largest, len(value))
-        return original(value, **kwargs)
+        largest = max(largest, len(value))
+        return original(value)
 
-    monkeypatch.setattr(_ipc.json, "dumps", bounded_dumps)
+    monkeypatch.setattr(_ipc, "encode_basestring", bounded_escape)
+    monkeypatch.setattr(_ipc, "MAX_EVENT_BYTES", 200000)
+    value = {"value": "\x00" * 100000}
     with pytest.raises(IPCError, match="byte limit"):
-        _ipc.encode_frame({"value": "\x00" * 100000}, max_bytes=200000)
-    assert largest <= 4096
+        _ipc.encode_frame(value, max_bytes=200000)
+    assert 0 < largest <= 4096
+    largest = 0
+    with pytest.raises(IPCError, match="byte limit"):
+        _ipc.projected_event_size(value)
+    assert 0 < largest <= 4096
 
 
 @pytest.mark.parametrize("limit", [0, -1, True, 1.5, _ipc.MAX_FRAME_BYTES + 1])
