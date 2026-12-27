@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import math
 import statistics
+from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
+from itertools import accumulate
 from typing import Literal
 
 from ._evidence import has_observed_evidence
@@ -805,6 +808,27 @@ def _interval_samples(result: Result, selection: Selection, policy: IntervalPoli
     return samples, coverage, diagnostics, overlap, gaps
 
 
+def _weighted_quantiles(
+    samples: Sequence[_Sample], quantiles: tuple[float, ...]
+) -> dict[float, float]:
+    """Find the first rate reaching each requested fraction of measured time."""
+    if not quantiles:
+        return {}
+    ordered = sorted(samples, key=lambda sample: sample.rate)
+    # Use the round-trip decimal values of durations and requested fractions.
+    # Integer ticks keep prefixes and the total exact without a boundary tolerance.
+    weights = [Decimal(str(sample.duration)).as_integer_ratio() for sample in ordered]
+    scale = math.lcm(*(denominator for _, denominator in weights))
+    cumulative = list(accumulate(n * (scale // d) for n, d in weights))
+    values = {}
+    for quantile in quantiles:
+        numerator, denominator = Decimal(str(quantile)).as_integer_ratio()
+        # Round up to the first whole tick at or above the requested fraction.
+        target = (numerator * cumulative[-1] + denominator - 1) // denominator
+        values[quantile] = ordered[bisect_left(cumulative, target)].rate
+    return values
+
+
 _DEFAULT_INTERVAL_POLICY = IntervalPolicy()
 
 
@@ -881,16 +905,7 @@ def interval_stability(
         else 0
     )
     stddev = _number(math.sqrt(variance_scaled) * scale, "weighted standard deviation")
-    quantile_values: dict[float, float] = {}
-    ordered = sorted(samples, key=lambda sample: sample.rate)
-    for quantile in quantiles:
-        cumulative = 0.0
-        quantile_values[quantile] = ordered[-1].rate
-        for sample in ordered:
-            cumulative = math.fsum((cumulative, sample.duration))
-            if cumulative >= quantile * total:
-                quantile_values[quantile] = sample.rate
-                break
+    quantile_values = _weighted_quantiles(samples, quantiles)
     complete_bytes = all(sample.bytes is not None for sample in samples)
     quality: Quality = "complete"
     if (
