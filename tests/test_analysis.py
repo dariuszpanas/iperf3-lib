@@ -156,6 +156,58 @@ def test_unequal_interval_arithmetic_and_quantile_definition():
     assert [item.path for item in analysis.evidence] == ["/intervals/0", "/intervals/1"]
 
 
+@pytest.mark.parametrize("low_count, boundary", [(10, 0.5), (18, 0.9), (19, 0.95)])
+def test_weighted_quantiles_at_decimal_time_boundaries(low_count, boundary):
+    """Tied rates switch only above the exact fraction of time at the lower rate."""
+    result = _result()
+    result.intervals = [
+        replace(
+            result.intervals[0],
+            start_seconds=i / 10,
+            end_seconds=(i + 1) / 10,
+            duration_seconds=0.1,
+            bytes=100 if i < low_count else 10_000,
+            bits_per_second=8_000 if i < low_count else 800_000,
+        )
+        for i in range(20)
+    ]
+    below = math.nextafter(boundary, 0)
+    above = math.nextafter(boundary, 1)
+    quantiles = (1, above, boundary, below, 0)
+    analysis = _stability(result, quantiles=quantiles)
+    assert analysis.quality == "complete"
+    assert analysis.coverage.measured_seconds == 2
+    assert analysis.duration_weighted_interval_average_quantiles_bps == {
+        0: 8_000,
+        below: 8_000,
+        boundary: 8_000,
+        above: 800_000,
+        1: 800_000,
+    }
+
+
+def test_weighted_quantiles_use_measured_time_for_unequal_intervals():
+    """The slower second interval occupies exactly three fifths of measured time."""
+    result = _result()
+    result.intervals = [
+        replace(result.intervals[0], end_seconds=0.2, duration_seconds=0.2, bytes=200_000),
+        replace(
+            result.intervals[1],
+            start_seconds=0.2,
+            end_seconds=0.5,
+            duration_seconds=0.3,
+            bytes=75_000,
+        ),
+    ]
+    above = math.nextafter(0.6, 1)
+    analysis = _stability(result, quantiles=(0.6, above))
+    assert analysis.quality == "complete"
+    assert analysis.duration_weighted_interval_average_quantiles_bps == {
+        0.6: 2_000_000,
+        above: 8_000_000,
+    }
+
+
 def test_summary_uses_selected_bytes_and_measured_duration_not_reported_or_requested_rate():
     """Observer selection, measured zero and measured duration remain independent."""
     result = _result()
