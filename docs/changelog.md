@@ -6,6 +6,9 @@ These pages describe `main`. Released versions remain available through
 
 ## Unreleased
 
+- Export a sequential plan directly to v2 JSON with
+  [synchronous and async writers](guides/trials.md#export-a-sequential-plan-as-v2-json),
+  including partial results after interruption.
 - Compare TCP sender intervals, receiver throughput and endpoint CPU from
   [paired client and server artifacts](guides/analysis.md#pair-tcp-endpoints-offline).
 - Count the exact UTF-8 size of typed live events without building a second
