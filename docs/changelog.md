@@ -6,6 +6,8 @@ These pages describe `main`. Released versions remain available through
 
 ## Unreleased
 
+- Compare TCP sender intervals, receiver throughput and endpoint CPU from
+  [paired client and server artifacts](guides/analysis.md#pair-tcp-endpoints-offline).
 - Count the exact UTF-8 size of typed live events without building a second
   frame. Queue admission rechecks mutable payloads against the byte limit.
 - Group interval positions once when evaluating multi-stream balance.

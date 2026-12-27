@@ -357,6 +357,35 @@ See [advanced comparison rules](../guides/analysis.md#advanced-configuration-in-
 The [analysis guide](../guides/analysis.md) specifies formulas, default policies,
 compatibility fields, coverage and methodology requirements.
 
+### Paired TCP diagnostics
+
+Import from `iperf3_lib.tcp_diagnostics`.
+
+```text
+paired_tcp_diagnostics(client: ResultArtifact, *, server: ResultArtifact | None = None)
+    -> PairedTcpDiagnostics
+```
+
+The function validates saved artifacts before comparison and runs offline.
+An explicit server artifact takes precedence over embedded server JSON.
+It raises `ValueError` for invalid artifacts, conflicting identity, unknown
+client method, failed or non-TCP inputs, or a pair of explicit artifacts
+without matching nonempty run cookies.
+
+- `PairedTcpDiagnostics` records the method, `server_source` (`"embedded"`,
+  `"artifact"` or `"unavailable"`), directional results, local `cpu` observations
+  and `diagnostics`. The CPU evidence maps are detached from the inputs.
+- Each `TcpDirectionDiagnostics` has a `direction`, `sender_endpoint`,
+  `sender_intervals`, `receiver_reporter` and `receiver_throughput`
+  (`ThroughputAnalysis`). Check the throughput quality and its own diagnostics.
+- Each `TcpSenderInterval` has the local `stream_id`, `start_seconds`,
+  `end_seconds`, `omitted`, `smoothed_rtt_seconds`,
+  `send_congestion_window_bytes`, `retransmits` and `evidence`.
+  Missing measurements are `None`. Intervals retain source order, including warm-ups.
+
+See [pair TCP endpoints offline](../guides/analysis.md#pair-tcp-endpoints-offline)
+for partial results and evidence paths.
+
 ### TCP and CPU evidence dataclasses
 
 Import these from `iperf3_lib.result`:

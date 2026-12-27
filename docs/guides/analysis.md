@@ -228,3 +228,62 @@ identity remains `"unknown"`. Each present measurement has an evidence pointer.
 TCP retransmissions are not an exact packet-loss percentage. UDP jitter is not
 application latency. CPU, RTT and window observations are facts with provenance;
 these APIs produce no speculative root-cause hypotheses.
+
+## Pair TCP endpoints offline
+
+In a reverse TCP run the client receives data while the server observes its
+own sending sockets. To examine both sides later, use a JSON-producing server
+with `get_server_output=True` on the client and save the client result as an
+[artifact](artifacts.md). You can also supply a separate server artifact.
+
+```python
+from pathlib import Path
+
+from iperf3_lib.artifacts import loads_artifact
+from iperf3_lib.tcp_diagnostics import paired_tcp_diagnostics
+
+client = loads_artifact(Path("client.json").read_bytes())
+report = paired_tcp_diagnostics(client)
+# With a separately saved server result, use this instead.
+# report = paired_tcp_diagnostics(client, server=loads_artifact(Path("server.json").read_bytes()))
+
+print(report.server_source, report.diagnostics)
+for flow in report.directions:
+    rate = flow.receiver_throughput
+    print(flow.direction, flow.receiver_reporter, rate.quality, rate.throughput_bps)
+    for sample in flow.sender_intervals:
+        if sample.omitted is False:
+            print(flow.sender_endpoint, sample.stream_id, sample.start_seconds,
+                  sample.smoothed_rtt_seconds, sample.send_congestion_window_bytes,
+                  sample.retransmits)
+for cpu in report.cpu:
+    print(cpu.endpoint, cpu.total_percent)
+```
+
+The two reports must describe the same TCP run. Pairing checks the run cookie,
+endpoint roles and execution method. Use only artifacts from trusted sources.
+The run cookie identifies a test and provides no authenticity guarantee.
+An explicit server artifact overrides any embedded data. When only the client
+is supplied, the function normalizes its embedded `server_output_json` on demand.
+Missing, text-only, malformed, incomplete or unverifiable embedded output yields
+client-only diagnostics. A conflicting pair raises `ValueError`.
+
+For a paired run, each direction uses the receiver's own throughput and the
+sender's own intervals. Without server data, a forward flow uses the receiver
+summary reported by the client. A reverse flow retains the client receiver
+summary and has no server sender intervals. An out-of-range rate derived from
+an embedded receiver summary also triggers a client fallback with a
+`receiver.unusable` diagnostic. Check `receiver_reporter` to see who supplied
+the summary. A measured zero is preserved even when other fields are unavailable.
+CPU entries describe each reporting endpoint's local iperf process.
+
+`sender.partial` flags missing TCP values, unknown socket IDs or a stream
+count that differs from verified parallelism. It preserves the samples that
+were recorded. It cannot prove that every interval was delivered.
+
+Evidence paths are relative to the canonical result for the endpoint named
+by `EvidenceRef.trial_id` (`"client"` or `"server"`). For embedded server
+evidence this is the normalized server result. CPU evidence paths belong to
+the CPU entry's endpoint. Stream IDs and interval clocks are local to a single
+reporter. Keep the directions separate and avoid joining rows across hosts
+by socket number or timestamp.
