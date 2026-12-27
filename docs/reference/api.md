@@ -505,6 +505,24 @@ validate current evidence and use the installed writer identity. Keep the input
 unchanged until the call completes. Async cancellation waits for the writer to
 finish before propagating the first cancellation.
 
+## Compare sequential histories
+
+Import from `iperf3_lib.regressions`.
+
+```text
+RegressionPolicy(direction, observation, threshold_bps, minimum_valid_trials=3,
+                 minimum_intervals=2, max_throughput_drop=0.0,
+                 max_below_threshold_increase=0.0)
+compare_plan_reports(baseline, candidate, *, policy, comparison) -> RegressionComparison
+```
+
+Pass two sequential v2 `PlanExecutionReport` instances, a `RegressionPolicy` and
+an explicit `ComparisonPolicy`. The outcome is `regression`, `no_regression` or
+`inconclusive`. Inspect each population's trials, interval coverage, median
+throughput and time below threshold alongside the compatibility diagnostics
+and observed setting differences. See [compare saved trial histories](../guides/regressions.md)
+for selection, tolerances and reasons a decision may be withheld.
+
 <span id="bounded-concurrent-plans-unreleased"></span>
 
 ## Bounded concurrent plans
