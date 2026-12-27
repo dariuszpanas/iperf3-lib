@@ -147,7 +147,7 @@ and the current normalization limits.
 The supported public surface consists of the symbols documented in the
 [Python API reference](api.md) and exported by `iperf3_lib` and its documented
 public submodules (`config`, `server_config`, `iperf_client`, `iperf_server`,
-`result`, `artifacts`, `analysis`, `trials`, `assessments`, `async_trials`,
+`result`, `artifacts`, `analysis`, `tcp_diagnostics`, `trials`, `assessments`, `async_trials`,
 `plan_execution`, `plan_reports`, `concurrent_trials`, `concurrent_execution`,
 `concurrent_reports`, `sweeps`, `sweep_reports`, `adaptive`,
 `adaptive_execution`, `adaptive_reports`, `events`, `intent`, `capabilities`,

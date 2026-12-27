@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+from collections import Counter
 
 import pytest
 
@@ -156,13 +157,19 @@ SCENARIO = textwrap.dedent(
         assert result.flows
         if case.get("client", {}).get("get_server_output"):
             assert client.execution.status == "completed"
-            assert client.raw["end"]["sum_sent"]["bytes"] > 0
-            assert result.raw["end"]["sum_received"]["bytes"] > 0
+            sender, receiver = (result, client) if client.execution.method == "reverse" else (client, result)
+            assert sender.raw["end"]["sum_sent"]["bytes"] > 0
+            assert receiver.raw["end"]["sum_received"]["bytes"] > 0
             remote = client.raw["server_output_json"]["start"]
             assert remote["cookie"] == result.raw["start"]["cookie"]
             assert remote["target_bitrate"] == result.raw["start"]["test_start"]["target_bitrate"]
             assert client.extensions["iperf3_lib.event_capture"]["malformed"] == 0
-            assert loads_artifact(dumps_artifact(artifact_from_result(client))).result == client
+            client_archive = dumps_artifact(artifact_from_result(client))
+            assert loads_artifact(client_archive).result == client
+            if "artifact_dir" in case:
+                directory = pathlib.Path(case["artifact_dir"])
+                (directory / "client.json").write_text(client_archive, encoding="utf-8")
+                (directory / "server.json").write_text(archived, encoding="utf-8")
         assert all(item["local_host"] == host for item in result.raw["start"]["connected"])
         evidence = result.extensions["iperf3_lib.native_configuration"]
         assert evidence["bind_address"]["value"] == host
@@ -222,6 +229,77 @@ def test_client_preserves_python_server_json_with_nonzero_rate(stream):
     """Verify the measured transfer and the embedded server start in both capture modes."""
     receipt = _run_case({"client": {"get_server_output": True, "json_stream": stream}})
     assert receipt["runs"] == 1
+
+
+def _assert_paired_tcp_direction(report, sender, receiver):
+    flow = next(flow for flow in receiver.flows if flow.direction == report.direction)
+    measured = flow.receiver
+    assert measured is not None and measured.bytes > 0 and measured.duration_seconds > 0
+    throughput = report.receiver_throughput
+    assert throughput.direction == report.direction
+    assert throughput.observation == "receiver"
+    assert throughput.bytes == measured.bytes
+    assert throughput.throughput_bps == 8 * measured.bytes / measured.duration_seconds
+
+    # Preserve repeated samples and endpoint-local stream IDs without assuming a timer cadence.
+    samples = [
+        item
+        for item in sender.intervals
+        if item.direction == report.direction
+        and item.scope == "stream"
+        and item.observation == "sender"
+    ]
+    assert len({item.stream_id for item in samples}) == 2
+    expected = Counter()
+    for item in samples:
+        assert item.tcp is not None
+        rtt = item.tcp.smoothed_rtt_seconds
+        cwnd = item.tcp.send_congestion_window_bytes
+        assert rtt is not None and cwnd is not None and item.retransmits is not None
+        expected[item.stream_id, rtt, cwnd, item.retransmits] += 1
+    actual = Counter(
+        (row.stream_id, row.smoothed_rtt_seconds, row.send_congestion_window_bytes, row.retransmits)
+        for row in report.sender_intervals
+    )
+    assert actual == expected
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("method", ["reverse", "bidirectional"])
+@pytest.mark.parametrize("stream", [False, True], ids=["document", "stream"])
+def test_paired_tcp_diagnostics_from_saved_native_endpoints(tmp_path, method, stream):
+    """Match embedded and separately saved TCP evidence to each local endpoint's measurements."""
+    from iperf3_lib.artifacts import loads_artifact
+    from iperf3_lib.tcp_diagnostics import paired_tcp_diagnostics
+
+    _run_case(
+        {
+            "artifact_dir": str(tmp_path),
+            "reverse": [method == "reverse"],
+            "client": {
+                "bidirectional": method == "bidirectional",
+                "parallel": 2,
+                "rate": 4_000_000,
+                "interval_seconds": 0.25,
+                "get_server_output": True,
+                "json_stream": stream,
+            },
+            "server": {"interval_seconds": 0.25},
+        }
+    )
+    client = loads_artifact((tmp_path / "client.json").read_bytes())
+    server = loads_artifact((tmp_path / "server.json").read_bytes())
+    endpoints = {"server_to_client": (server.result, client.result)}
+    if method == "bidirectional":
+        endpoints["client_to_server"] = (client.result, server.result)
+    for source, report in (
+        ("embedded", paired_tcp_diagnostics(client)),
+        ("artifact", paired_tcp_diagnostics(client, server=server)),
+    ):
+        assert report.server_source == source
+        assert sorted(item.direction for item in report.directions) == sorted(endpoints)
+        for item in report.directions:
+            _assert_paired_tcp_direction(item, *endpoints[item.direction])
 
 
 @pytest.mark.integration
