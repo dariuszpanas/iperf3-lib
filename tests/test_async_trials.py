@@ -5,6 +5,7 @@ import concurrent.futures
 import inspect
 import threading
 from dataclasses import replace
+from enum import IntEnum
 from types import SimpleNamespace
 
 import pytest
@@ -429,6 +430,56 @@ async def test_hard_deadline_cancels_active_task_and_retains_completed_trials(
         assert partial.stop_reason == "timeout"
     finally:
         await _finish(task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("concurrent", [False, True])
+@pytest.mark.parametrize("cleanup", [False, True])
+async def test_integer_subclasses_preserve_plan_errors_and_owners(
+    monkeypatch, client_type, concurrent, cleanup
+):
+    """Late changes to admitted integer types cannot mask timeout or cleanup evidence."""
+    from iperf3_lib._cancellation import _ExecutionControl
+    from iperf3_lib.concurrent_execution import (
+        ConcurrentExecutionPolicy,
+        ConcurrentPlanCleanupError,
+        ConcurrentPlanTimeoutError,
+    )
+    from iperf3_lib.concurrent_trials import arun_concurrent_plan
+
+    port = IntEnum("Port", {"TEST": 5201}).TEST
+    plan = _plan(repetitions=2)
+    plan.trials[0].config.port = port
+    failure = IperfCleanupError("worker remains owned", control=_ExecutionControl())
+    deadline = TimeoutError("worker deadline")
+
+    async def execute(self, **kwargs):
+        assert type(self.cfg.port) is int
+        if cleanup:
+            raise failure from deadline
+        raise deadline
+
+    monkeypatch.setattr(client_type, "arun", execute)
+    if concurrent:
+        operation = arun_concurrent_plan(plan, policy=ConcurrentExecutionPolicy(1, 800), timeout=10)
+        expected = ConcurrentPlanCleanupError if cleanup else ConcurrentPlanTimeoutError
+    else:
+        operation = _run(plan, timeout=10)
+        expected = PlanCleanupError if cleanup else PlanTimeoutError
+    with pytest.raises(expected) as caught:
+        await operation
+    assert caught.value.__cause__ is deadline
+    if cleanup:
+        assert isinstance(caught.value, (PlanCleanupError, ConcurrentPlanCleanupError))
+        assert caught.value.cleanup_errors[0] is failure
+    partial = caught.value.partial_result
+    assert partial.stop_reason == "timeout"
+    assert [record.status for record in partial.trials] == [
+        "cleanup_failed" if cleanup else "timed_out",
+        "not_run",
+    ]
+    assert type(partial.trials[0].spec.config.port) is int
+    assert plan.trials[0].config.port is port
 
 
 @pytest.mark.asyncio

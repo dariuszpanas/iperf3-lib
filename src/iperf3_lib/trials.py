@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from typing import Literal
 
 from .artifacts import ResultArtifact, artifact_from_result
@@ -14,9 +14,10 @@ from .intent import PlanEstimate, RateIntent, estimate_plan, resolve_rate
 from .result import JSONValue, Result
 
 
-def _count(value: int, name: str, minimum: int = 0) -> None:
+def _count(value: int, name: str, minimum: int = 0) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
         raise ValueError(f"{name} must be an integer >= {minimum}")
+    return int.__int__(value)
 
 
 def _seconds(value: float, name: str) -> None:
@@ -147,6 +148,25 @@ class PlanResult:
         return bool(self.trials) and all(trial.status == "completed" for trial in self.trials)
 
 
+def _copy_input[T: ClientConfig | RateIntent | TrialPolicy | PlanBudget](model: T) -> T:
+    """Detach accepted integer subclasses before strict report serialization.
+
+    Read the stored integer directly, bypassing custom __int__ methods. Leave
+    booleans and invalid types untouched for the model's normal validation.
+    """
+    changes = {}
+    for field in fields(model):
+        value = getattr(model, field.name)
+        if isinstance(value, int) and type(value) not in (int, bool):
+            changes[field.name] = int.__int__(value)
+        elif field.name == "control_keepalive" and isinstance(value, tuple):
+            changes[field.name] = tuple(
+                int.__int__(item) if isinstance(item, int) and not isinstance(item, bool) else item
+                for item in value
+            )
+    return replace(model, **changes)
+
+
 def _copy_spec(spec: TrialSpec) -> TrialSpec:
     if not isinstance(spec, TrialSpec):
         raise ValueError("trials must contain TrialSpec values")
@@ -156,17 +176,17 @@ def _copy_spec(spec: TrialSpec) -> TrialSpec:
             raise ValueError(f"{name} must be a nonempty string")
     if spec.phase not in ("warmup", "measured"):
         raise ValueError("trial phase must be warmup or measured")
-    _count(spec.repetition, "repetition")
+    repetition = _count(spec.repetition, "repetition")
     if not isinstance(spec.config, ClientConfig):
         raise ValueError("trial config must be a ClientConfig")
-    config = replace(spec.config)
+    config = _copy_input(spec.config)
     if config.duration == 0:
         raise ValueError("finite trial plans cannot use an unlimited duration")
     if spec.rate_intent is not None and not isinstance(spec.rate_intent, RateIntent):
         raise ValueError("trial rate_intent must be a RateIntent or None")
-    intent = replace(spec.rate_intent) if spec.rate_intent is not None else None
+    intent = _copy_input(spec.rate_intent) if spec.rate_intent is not None else None
     resolve_rate(config, intent)
-    return replace(spec, config=config, rate_intent=intent)
+    return replace(spec, repetition=repetition, config=config, rate_intent=intent)
 
 
 def prepare_plan(
@@ -184,13 +204,13 @@ def prepare_plan(
     """
     if not isinstance(policy, TrialPolicy) or not isinstance(budget, PlanBudget):
         raise ValueError("policy and budget must be TrialPolicy and PlanBudget")
-    policy, budget = replace(policy), replace(budget)
+    policy, budget = _copy_input(policy), _copy_input(budget)
     if not isinstance(trials, Sequence) or isinstance(trials, (str, bytes)):
         raise ValueError("trials must be a finite sequence")
     if not 1 <= len(trials) <= policy.max_trials:
         raise ValueError("trial count must be positive and no greater than max_trials")
     if order_seed is not None:
-        _count(order_seed, "order_seed")
+        order_seed = _count(order_seed, "order_seed")
     admitted = tuple(_copy_spec(spec) for spec in trials)
     if len({spec.trial_id for spec in admitted}) != len(admitted):
         raise ValueError("trial IDs must be unique")
@@ -231,7 +251,7 @@ def prepare_trials(
     """Expand warm-up followed by measured repetitions of one configuration."""
     if not isinstance(policy, TrialPolicy):
         raise ValueError("policy must be a TrialPolicy")
-    policy = replace(policy)
+    policy = _copy_input(policy)
     specs = [
         TrialSpec(f"{cell_id}:{phase}:{index}", cell_id, phase, index, config, rate_intent)
         for phase, count in (("warmup", policy.warmup_runs), ("measured", policy.repetitions))
